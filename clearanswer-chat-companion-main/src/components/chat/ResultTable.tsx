@@ -1,5 +1,6 @@
 import { ArrowDown, ArrowUp, ArrowUpDown, Pin, PinOff, Search, X } from "lucide-react";
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import {
   Table,
   TableBody,
@@ -10,6 +11,13 @@ import {
 } from "@/components/ui/table";
 import { FullscreenButton } from "@/components/chat/FullscreenButton";
 import { PersonBadge } from "@/components/chat/PeopleChips";
+import {
+  RowCardView,
+  useRowCardArea,
+  useRowCardSource,
+  type RowCardField,
+} from "@/components/chat/RowCard";
+import { ROW_CARD_CLOSE_MS, TAP_MAX_MOVE_PX, cardHeadingColumn } from "@/lib/row-card";
 import { letterColumns, type PersonRef } from "@/lib/people";
 import { CASCADE_TOTAL_MS, cascadeStyle } from "@/lib/cascade";
 import { cn } from "@/lib/utils";
@@ -79,6 +87,8 @@ function highlight(text: string, query: string): ReactNode {
  * - The search box keeps only rows containing the text (any column) and highlights it.
  * - The first 50 matching rows show; "Show 50 more" reveals the next 50 (no new request).
  * - # shows the position on screen or the original row number (the viewer's choice).
+ * - Click (tap) a row: its detail card opens with every column (see RowCard.tsx). Not after a scroll or
+ *   swipe, and not while text is selected. The card follows the sort and search on screen; ‹ › move rows.
  * The header stays visible inside the table's own scroll box.
  */
 export function ResultTable({
@@ -111,6 +121,117 @@ export function ResultTable({
     [shown, query, sort],
   );
 
+  // ---- row detail card ----
+  // The card of this table: which row (its original number), and whether its closing slide is playing.
+  const area = useRowCardArea();
+  const source = useRowCardSource();
+  const cardId = useId();
+  const [selected, setSelected] = useState<number | null>(null);
+  const [leaving, setLeaving] = useState(false);
+  const closeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const rowEls = useRef(new Map<number, HTMLTableRowElement>());
+  const tableBoxRef = useRef<HTMLDivElement>(null);
+  const pointerStart = useRef<{ x: number; y: number } | null>(null);
+  const isActive = area ? area.activeId === cardId : true;
+  const cardOpen = selected !== null && isActive;
+  const position = selected === null ? -1 : viewRows.findIndex((r) => r.original === selected);
+
+  useEffect(
+    () => () => {
+      if (closeTimer.current) clearTimeout(closeTimer.current);
+    },
+    [],
+  );
+
+  const openRow = useCallback(
+    (original: number) => {
+      if (closeTimer.current) clearTimeout(closeTimer.current);
+      setLeaving(false);
+      setSelected(original);
+      area?.setActiveId(cardId);
+    },
+    [area, cardId],
+  );
+
+  const closeCard = useCallback(() => {
+    if (closeTimer.current) clearTimeout(closeTimer.current);
+    setLeaving(true);
+    closeTimer.current = setTimeout(() => {
+      const was = selected;
+      setSelected(null);
+      setLeaving(false);
+      // Only if no other table has opened its card meanwhile.
+      area?.setActiveId((current) => (current === cardId ? null : current));
+      // Keyboard users go back to the row they came from.
+      if (was !== null && document.activeElement?.closest?.("[data-row-card]")) {
+        rowEls.current.get(was)?.focus({ preventScroll: true });
+      }
+    }, ROW_CARD_CLOSE_MS);
+  }, [area, cardId, selected]);
+
+  // Another table opened its card: this one's closes (one card at a time).
+  useEffect(() => {
+    if (area && area.activeId !== cardId && selected !== null) {
+      if (closeTimer.current) clearTimeout(closeTimer.current);
+      setSelected(null);
+      setLeaving(false);
+    }
+  }, [area, cardId, selected]);
+
+  // A search that hides the open record closes its card.
+  useEffect(() => {
+    if (cardOpen && !leaving && position === -1) closeCard();
+  }, [cardOpen, leaving, position, closeCard]);
+
+  // Keep the chosen row in view (also after ‹ ›, and once the chat has moved aside for the side card).
+  useEffect(() => {
+    if (!cardOpen || selected === null) return;
+    const timer = setTimeout(() => {
+      rowEls.current.get(selected)?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+    }, 230);
+    return () => clearTimeout(timer);
+  }, [cardOpen, selected]);
+
+  const goTo = useCallback(
+    (index: number) => {
+      const row = viewRows[index];
+      if (!row) return;
+      // Moving past the rows shown so far reveals them, so the highlighted row is always on screen.
+      setVisible((v) => (index < v ? v : Math.ceil((index + 1) / PAGE_SIZE) * PAGE_SIZE));
+      openRow(row.original);
+    },
+    [viewRows, openRow],
+  );
+
+  // Esc closes the card; ← → move rows (only from the card or this table, never while typing elsewhere).
+  useEffect(() => {
+    if (!cardOpen || leaving) return;
+    const onKey = (event: KeyboardEvent) => {
+      const target = event.target as HTMLElement | null;
+      const cardEl = document.querySelector<HTMLElement>(
+        `[data-row-card-owner="${CSS.escape(cardId)}"]`,
+      );
+      if (event.key === "Escape") {
+        // A fullscreen table (or another pop-up) open over this card: Esc belongs to it.
+        const overlay = document.querySelector(
+          '[role="dialog"][data-state="open"]:not([data-row-card])',
+        );
+        if (overlay && cardEl && !overlay.contains(cardEl)) return;
+        event.preventDefault();
+        closeCard();
+        return;
+      }
+      if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+      const inside =
+        !!target && (!!cardEl?.contains(target) || !!tableBoxRef.current?.contains(target));
+      if (!inside || target?.closest("input, textarea, [contenteditable=true]")) return;
+      event.preventDefault();
+      goTo(position + (event.key === "ArrowLeft" ? -1 : 1));
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [cardOpen, leaving, cardId, closeCard, goTo, position]);
+
   // Copy / Copy all take exactly what is on screen (sorted, filtered, numbered).
   useEffect(() => {
     if (!shown) return;
@@ -124,7 +245,7 @@ export function ResultTable({
   const hasPin = pinned !== null && pinned < shown.columns.length;
   // Sticky-left cells need a solid background so scrolled cells don't show through.
   const stickyBody =
-    "sticky z-[1] bg-card group-hover/row:bg-[color-mix(in_oklab,var(--muted)_50%,var(--card))]";
+    "sticky z-[1] bg-card group-hover/row:bg-[color-mix(in_oklab,var(--muted)_50%,var(--card))] group-data-selected/row:bg-[color-mix(in_oklab,var(--primary)_12%,var(--card))]";
   // No line at rest. While the table is scrolled sideways, a soft shadow fades in on the right
   // edge of the locked columns, so you can see where the fixed part ends.
   const edge = cn(
@@ -147,6 +268,60 @@ export function ResultTable({
     setQuery(value);
     setVisible(PAGE_SIZE);
   };
+
+  // The open card: every column of the chosen row, in the table's column order.
+  let card: ReactNode = null;
+  const cardRow = cardOpen && position !== -1 ? viewRows[position] : undefined;
+  if (cardRow) {
+    const personAt = (col: number) => {
+      const cell = cardRow.cells[col];
+      return typeof cell === "string" ? letterCols.get(col)?.get(cell) : undefined;
+    };
+    const fields: RowCardField[] = shown.columns.map((label, col) => {
+      const cell = cardRow.cells[col];
+      const empty = cell === null || cell === undefined || cell === "";
+      const person = personAt(col);
+      const text = person ? `${String(cell)} · ${person.name}` : formatCell(cell ?? null);
+      const value =
+        person && typeof cell === "string" ? (
+          <span className="inline-flex items-center gap-1.5">
+            <PersonBadge letter={cell} title={person.name} />
+            {person.name}
+          </span>
+        ) : (
+          text
+        );
+      return { label, value, text, empty };
+    });
+    // Heading: the pinned column, else the first text column (a name), else "Row N".
+    const headCol = cardHeadingColumn(shown, pinned);
+    const headCell = headCol === null ? null : cardRow.cells[headCol];
+    const headEmpty = headCell === null || headCell === undefined || headCell === "";
+    const title =
+      headCol === null || headEmpty
+        ? `Row ${position + 1}`
+        : (personAt(headCol)?.name ?? formatCell(headCell ?? null));
+    const positionText =
+      `Row ${position + 1} of ${matches}` +
+      (searching ? " (filtered)" : "") +
+      (mode === "original" && changed ? ` · original row ${cardRow.original}` : "");
+    const view = (
+      <RowCardView
+        mode={area ? area.mode : "inline"}
+        title={title}
+        position={positionText}
+        source={source}
+        fields={fields}
+        onPrev={position > 0 ? () => goTo(position - 1) : undefined}
+        onNext={position < matches - 1 ? () => goTo(position + 1) : undefined}
+        onClose={closeCard}
+        leaving={leaving}
+        ownerId={cardId}
+      />
+    );
+    // Inside the chat / fullscreen view the card is drawn in their card layer; on its own, under the table.
+    card = area ? (area.host ? createPortal(view, area.host) : null) : view;
+  }
 
   return (
     <div className={cn(!expanded && "mt-3")} data-testid="result-table">
@@ -225,6 +400,7 @@ export function ResultTable({
 
       {/* isolate: keeps the sticky header's z-index inside this box, so it never covers the page header. */}
       <div
+        ref={tableBoxRef}
         className="isolate overflow-hidden rounded-xl border border-border bg-card"
         // Scroll events don't bubble, but the capture phase still reaches this box.
         onScrollCapture={(e) => {
@@ -343,12 +519,44 @@ export function ResultTable({
               rows.map((row, i) => (
                 <TableRow
                   key={row.original}
-                  className="group/row"
+                  ref={(el: HTMLTableRowElement | null) => {
+                    if (el) rowEls.current.set(row.original, el);
+                    else rowEls.current.delete(row.original);
+                  }}
+                  tabIndex={0}
+                  title="Click to see all details"
+                  data-selected={cardOpen && row.original === selected ? "" : undefined}
+                  className="group/row cursor-pointer focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring data-selected:bg-[color-mix(in_oklab,var(--primary)_12%,var(--card))]"
                   style={cascade ? cascadeStyle(i) : undefined}
+                  onPointerDown={(e) => {
+                    pointerStart.current = { x: e.clientX, y: e.clientY };
+                  }}
+                  onClick={(e) => {
+                    // A real tap or click only: not after a scroll / swipe, not while selecting text,
+                    // and not on a button inside the row.
+                    const start = pointerStart.current;
+                    pointerStart.current = null;
+                    if (
+                      start &&
+                      Math.hypot(e.clientX - start.x, e.clientY - start.y) > TAP_MAX_MOVE_PX
+                    ) {
+                      return;
+                    }
+                    if ((e.target as HTMLElement).closest("button, a, input")) return;
+                    const selection = window.getSelection?.();
+                    if (selection && !selection.isCollapsed && selection.toString().trim()) return;
+                    openRow(row.original);
+                  }}
+                  onKeyDown={(e) => {
+                    if ((e.key === "Enter" || e.key === " ") && e.target === e.currentTarget) {
+                      e.preventDefault();
+                      openRow(row.original);
+                    }
+                  }}
                 >
                   <TableCell
                     className={cn(
-                      "left-0 w-10 min-w-10 whitespace-nowrap px-3 py-1.5 text-right text-xs tabular-nums text-muted-foreground",
+                      "left-0 w-10 min-w-10 whitespace-nowrap px-3 py-1.5 text-right text-xs tabular-nums text-muted-foreground group-data-selected/row:font-semibold group-data-selected/row:text-primary",
                       stickyBody,
                       !hasPin && edge,
                     )}
@@ -394,6 +602,12 @@ export function ResultTable({
           </TableBody>
         </Table>
       </div>
+      {rows.length > 0 ? (
+        <p className="mt-1.5 text-[11px] text-muted-foreground">
+          Click a row to see all its details
+        </p>
+      ) : null}
+      {card}
       {left > 0 ? (
         <button
           type="button"

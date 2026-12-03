@@ -236,6 +236,72 @@
   animation: cleo-panel-out 0.18s ease-in both;
 }
 
+/* Row detail card: slides up from the bottom (small panel, phones) or in from the right (wide, full screen,
+   fullscreen table), about 0.2 s, no bounce. Off for people who ask their system for less motion.
+   The closing slides last ROW_CARD_CLOSE_MS (lib/row-card.ts). */
+@keyframes row-card-up {
+  from {
+    transform: translateY(100%);
+  }
+  to {
+    transform: translateY(0);
+  }
+}
+
+@keyframes row-card-right {
+  from {
+    transform: translateX(100%);
+  }
+  to {
+    transform: translateX(0);
+  }
+}
+
+@keyframes row-scrim {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@utility animate-row-card-up {
+  @media (prefers-reduced-motion: no-preference) {
+    animation: row-card-up 0.22s ease-out both;
+  }
+}
+
+@utility animate-row-card-down {
+  @media (prefers-reduced-motion: no-preference) {
+    animation: row-card-up 0.18s ease-in reverse both;
+  }
+}
+
+@utility animate-row-card-right-in {
+  @media (prefers-reduced-motion: no-preference) {
+    animation: row-card-right 0.22s ease-out both;
+  }
+}
+
+@utility animate-row-card-right-out {
+  @media (prefers-reduced-motion: no-preference) {
+    animation: row-card-right 0.18s ease-in reverse both;
+  }
+}
+
+@utility animate-row-scrim-in {
+  @media (prefers-reduced-motion: no-preference) {
+    animation: row-scrim 0.2s ease-out both;
+  }
+}
+
+@utility animate-row-scrim-out {
+  @media (prefers-reduced-motion: no-preference) {
+    animation: row-scrim 0.18s ease-in reverse both;
+  }
+}
+
 /* Cleo's button pops back in when the panel has closed. */
 @keyframes cleo-pop-in {
   from {
