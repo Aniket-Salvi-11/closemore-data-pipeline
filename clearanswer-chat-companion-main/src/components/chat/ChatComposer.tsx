@@ -5,6 +5,8 @@ interface ChatComposerProps {
   /** True while the backend is answering — disables submission. */
   disabled: boolean;
   onSubmit: (question: string) => void;
+  /** While answering, the send button becomes a Stop button that calls this. */
+  onStop?: (() => void) | undefined;
 }
 
 const MAX_HEIGHT_PX = 160;
@@ -13,7 +15,7 @@ const MAX_HEIGHT_PX = 160;
  * The question input. Enter submits, Shift+Enter adds a newline,
  * and the send button is disabled for empty or whitespace-only questions.
  */
-export function ChatComposer({ disabled, onSubmit }: ChatComposerProps) {
+export function ChatComposer({ disabled, onSubmit, onStop }: ChatComposerProps) {
   const [value, setValue] = useState("");
   const textareaRef = useRef<HTMLTextAreaElement>(null);
 
@@ -66,32 +68,47 @@ export function ChatComposer({ disabled, onSubmit }: ChatComposerProps) {
           }}
           onKeyDown={handleKeyDown}
         />
-        <button
-          type="submit"
-          disabled={!canSubmit}
-          aria-label="Send question"
-          className={cn(
-            "flex size-11 shrink-0 items-center justify-center rounded-xl transition-all",
-            canSubmit
-              ? "bg-primary text-primary-foreground hover:bg-primary/90"
-              : "cursor-not-allowed bg-muted text-muted-foreground/50",
-          )}
-        >
-          <svg
-            xmlns="http://www.w3.org/2000/svg"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="2"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            className="size-5"
-            aria-hidden="true"
+        {disabled && onStop ? (
+          <button
+            type="button"
+            onClick={onStop}
+            aria-label="Stop answering"
+            title="Stop"
+            // Soft square: light blue while Cleo answers, full blue on hover.
+            className="flex size-11 shrink-0 items-center justify-center rounded-xl bg-accent text-primary transition-colors hover:bg-primary hover:text-primary-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
           >
-            <path d="m5 12 14 0" />
-            <path d="m12 5 7 7-7 7" />
-          </svg>
-        </button>
+            <svg viewBox="0 0 24 24" className="size-3.5" aria-hidden="true">
+              <rect x="4" y="4" width="16" height="16" rx="3.5" fill="currentColor" />
+            </svg>
+          </button>
+        ) : (
+          <button
+            type="submit"
+            disabled={!canSubmit}
+            aria-label="Send question"
+            className={cn(
+              "flex size-11 shrink-0 items-center justify-center rounded-xl transition-all",
+              canSubmit
+                ? "bg-primary text-primary-foreground hover:bg-primary/90"
+                : "cursor-not-allowed bg-muted text-muted-foreground/50",
+            )}
+          >
+            <svg
+              xmlns="http://www.w3.org/2000/svg"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              className="size-5"
+              aria-hidden="true"
+            >
+              <path d="m5 12 14 0" />
+              <path d="m12 5 7 7-7 7" />
+            </svg>
+          </button>
+        )}
       </div>
     </form>
   );

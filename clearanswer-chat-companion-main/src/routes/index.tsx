@@ -54,7 +54,7 @@ function Index() {
 }
 
 function ChatScreen() {
-  const { messages, status, error, send, retry, clear, rate } = useChat();
+  const { messages, status, error, send, retry, clear, rate, stop, deleteStopped } = useChat();
   const isEmpty = messages.length === 0 && !error;
   // Wide / full screen on a desktop window: roomy layout. Small panel and phones: slim layout.
   const roomy = useRoomyPanel();
@@ -141,6 +141,7 @@ function ChatScreen() {
                     choicesActive={index === messages.length - 1 && status === "idle"}
                     onChoose={(choice) => void send(choice.value, choice.label)}
                     onRate={rate}
+                    onDelete={deleteStopped}
                     typing={
                       message.role === "assistant" &&
                       index === messages.length - 1 &&
@@ -175,7 +176,7 @@ function ChatScreen() {
             </div>
           ) : null}
           <div className="mx-auto w-full max-w-3xl">
-            <ChatComposer disabled={status === "thinking"} onSubmit={send} />
+            <ChatComposer disabled={status === "thinking"} onSubmit={send} onStop={stop} />
             {roomy ? (
               // Wide / full screen: the keyboard hint always; "Powered by" is in the panel's own footer.
               <p className="mt-1.5 text-center text-[11px] text-muted-foreground">

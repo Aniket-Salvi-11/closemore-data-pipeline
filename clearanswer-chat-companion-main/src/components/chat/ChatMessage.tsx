@@ -14,7 +14,7 @@ import { ResultView } from "@/components/chat/ResultView";
 import { IconAction } from "@/components/chat/IconAction";
 import { useCopied } from "@/hooks/use-copied";
 import { formatTime } from "@/lib/format-message-meta";
-import { Check, Copy } from "lucide-react";
+import { Check, Copy, Trash2 } from "lucide-react";
 import { routeBadge } from "@/lib/route-badge";
 import { cn } from "@/lib/utils";
 
@@ -32,6 +32,8 @@ interface ChatMessageProps {
   onRate?:
     | ((id: string, rating: "up" | "down" | "none", comment?: string) => Promise<boolean>)
     | undefined;
+  /** Deletes a stopped question (its 🗑 button). */
+  onDelete?: ((id: string) => void) | undefined;
 }
 
 /** Cleo's face next to each of her answers (and while she is thinking). Decorative. */
@@ -63,8 +65,10 @@ export function ChatMessageView({
   onRate,
   typing = false,
   onTypingDone,
+  onDelete,
 }: ChatMessageProps) {
-  if (message.role === "user") return <UserMessage message={message} />;
+  if (message.role === "user") return <UserMessage message={message} onDelete={onDelete} />;
+  if (message.stopped) return null; // an old "Stopped" marker saved by an earlier version: not shown
   return (
     <AssistantMessage
       message={message}
@@ -214,7 +218,13 @@ function AnswerExtras({
 }
 
 /** The user's question: a right-aligned bubble, a copy icon on hover, and the time under it. */
-function UserMessage({ message }: { message: ChatMessage }) {
+function UserMessage({
+  message,
+  onDelete,
+}: {
+  message: ChatMessage;
+  onDelete?: ((id: string) => void) | undefined;
+}) {
   const { copied, copy } = useCopied();
   const time = formatTime(message.createdAt);
   return (
@@ -232,7 +242,22 @@ function UserMessage({ message }: { message: ChatMessage }) {
           <p className="whitespace-pre-wrap">{message.display ?? message.content}</p>
         </div>
       </div>
-      {time ? <span className="mt-1 text-xs text-muted-foreground">{time}</span> : null}
+      {/* A stopped question (no answer): a small 🗑 left of the time, always visible, removes it from the chat. */}
+      {time || (message.stopped && onDelete) ? (
+        <span className="mt-1 flex items-center gap-1 text-xs text-muted-foreground">
+          {message.stopped && onDelete ? (
+            <IconAction
+              label="Delete this question"
+              tooltipSide="left" // above it is the question bubble: the label would cover it
+              onClick={() => onDelete(message.id)}
+              className="size-6 hover:bg-destructive/10 hover:text-destructive [&_svg]:size-3.5"
+            >
+              <Trash2 aria-hidden="true" />
+            </IconAction>
+          ) : null}
+          {time}
+        </span>
+      ) : null}
     </div>
   );
 }

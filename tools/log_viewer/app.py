@@ -22,7 +22,7 @@ import streamlit as st
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import log_store as ls  # noqa: E402
 
-ROUTES = ["SQL", "RAG", "BOTH", "CHAT", "ERROR", "BLOCKED", "REPEAT"]
+ROUTES = ["SQL", "RAG", "BOTH", "CHAT", "ERROR", "BLOCKED", "REPEAT", "STOPPED", "DELETED"]
 
 st.set_page_config(page_title="Cleo Log Viewer", page_icon="🔎", layout="wide")
 st.title("🔎 Cleo Log Viewer")

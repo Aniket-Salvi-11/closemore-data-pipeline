@@ -234,15 +234,21 @@ function parseScope(raw: unknown): AnswerScope | null {
  * Sends a question to the backend and returns the answer.
  * Throws `ApiError` with a human-readable message on any failure.
  * On HTTP 401 the active user is cleared (the start screen shows again); nothing is added to the chat.
+ * `options.signal` lets the Stop button cancel it (then `QuestionStoppedError` is thrown);
+ * `options.clientRequestId` is sent along so POST /stop can stop it on the server too.
  */
 export async function askQuestion(
   question: string,
   history: HistoryTurn[] = [],
   sessionId?: string,
+  options: { signal?: AbortSignal; clientRequestId?: string } = {},
 ): Promise<AskResponse> {
+  const { signal, clientRequestId } = options;
+  if (signal?.aborted) throw new QuestionStoppedError();
   if (USE_MOCK) {
     const started = Date.now();
     const answer = await mockAsk(question);
+    if (signal?.aborted) throw new QuestionStoppedError();
     return {
       ...answer,
       request_id: Math.random().toString(16).slice(2, 10).padEnd(8, "0"),
@@ -252,6 +258,8 @@ export async function askQuestion(
 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), API_CONFIG.timeoutMs);
+  const onStop = () => controller.abort();
+  signal?.addEventListener("abort", onStop);
 
   try {
     const response = await fetch(`${API_CONFIG.baseUrl}${API_CONFIG.askPath}`, {
@@ -261,7 +269,12 @@ export async function askQuestion(
         Accept: "application/json",
         ...authHeaders(),
       },
-      body: JSON.stringify({ question, history, session_id: sessionId }),
+      body: JSON.stringify({
+        question,
+        history,
+        session_id: sessionId,
+        ...(clientRequestId ? { client_request_id: clientRequestId } : {}),
+      }),
       signal: controller.signal,
     });
 
@@ -335,6 +348,7 @@ export async function askQuestion(
     };
   } catch (error) {
     if (error instanceof ApiError) throw error;
+    if (signal?.aborted) throw new QuestionStoppedError();
 
     if (error instanceof DOMException && error.name === "AbortError") {
       throw new ApiError("The request timed out. Please try again.");
@@ -343,6 +357,57 @@ export async function askQuestion(
     throw new ApiError("Could not reach the backend. Check your connection and try again.");
   } finally {
     clearTimeout(timer);
+    signal?.removeEventListener("abort", onStop);
+  }
+}
+
+/** Thrown by `askQuestion` when the user pressed Stop. Not an error to show. */
+export class QuestionStoppedError extends Error {
+  constructor() {
+    super("Stopped");
+    this.name = "QuestionStoppedError";
+  }
+}
+
+/**
+ * Tells the backend to stop a question that is still being answered (POST /stop). Best effort:
+ * the chat has already stopped waiting, so a failure here is ignored.
+ */
+export async function stopQuestion(clientRequestId: string): Promise<void> {
+  if (USE_MOCK || !clientRequestId) return;
+  try {
+    await fetch(`${API_CONFIG.baseUrl}/stop`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Accept: "application/json", ...authHeaders() },
+      body: JSON.stringify({ client_request_id: clientRequestId }),
+    });
+  } catch {
+    // The backend finishes the question on its own; nothing is shown for it.
+  }
+}
+
+/**
+ * Tells the backend that the user deleted a stopped question from the chat (POST /question-deleted), so the
+ * session log shows it. Best effort: a failure is ignored.
+ */
+export async function logDeletedQuestion(input: {
+  clientRequestId: string;
+  question: string;
+  sessionId?: string;
+}): Promise<void> {
+  if (USE_MOCK) return;
+  try {
+    await fetch(`${API_CONFIG.baseUrl}/question-deleted`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Accept: "application/json", ...authHeaders() },
+      body: JSON.stringify({
+        client_request_id: input.clientRequestId,
+        question: input.question.slice(0, 2000),
+        ...(input.sessionId ? { session_id: input.sessionId } : {}),
+      }),
+    });
+  } catch {
+    // Only a log line is lost; the question is already gone from the chat.
   }
 }
 

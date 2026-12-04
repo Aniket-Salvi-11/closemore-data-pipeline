@@ -12,6 +12,8 @@ interface IconActionProps {
   /** Always show the active colour (for the "Copied" tick). */
   highlighted?: boolean;
   className?: string;
+  /** Where the tooltip opens (default above). Use "left" when something sits right above the icon. */
+  tooltipSide?: "top" | "right" | "bottom" | "left";
   children: ReactNode;
 }
 
@@ -26,6 +28,7 @@ export function IconAction({
   activeClassName = "text-primary",
   highlighted = false,
   className,
+  tooltipSide = "top",
   children,
 }: IconActionProps) {
   const on = pressed === true || highlighted;
@@ -50,7 +53,7 @@ export function IconAction({
             {children}
           </button>
         </TooltipTrigger>
-        <TooltipContent>{label}</TooltipContent>
+        <TooltipContent side={tooltipSide}>{label}</TooltipContent>
       </Tooltip>
     </TooltipProvider>
   );
