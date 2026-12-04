@@ -6,7 +6,8 @@
       "Name": "text",
       "Reason": "text",
       "Created_At": "timestamp with time zone",
-      "Status": "text"
+      "Status": "text",
+      "Organization_ID": "uuid"
     }
   },
   "activities": {
@@ -18,15 +19,19 @@
       "Summary": "text",
       "Detailed_Description": "text",
       "Attachment_URL": "text",
-      "Follow_Up_Date": "text",
-      "Log_Date": "text",
+      "Follow_Up_Date": "date",
+      "Log_Date": "timestamp with time zone",
       "Logged_By_User_ID": "text",
       "Created_At": "timestamp with time zone",
       "Updated_At": "timestamp with time zone",
       "Deal_Stage_At_Log": "text",
-      "Event_Date": "text",
-      "Event_Time": "text"
-    }
+      "Event_Date": "date",
+      "Event_Time": "time without time zone",
+      "Organization_ID": "uuid"
+    },
+    "relationships": [
+      "Logged_By_User_ID -> users.User_ID"
+    ]
   },
   "activity_attachments": {
     "columns": {
@@ -37,16 +42,25 @@
       "File_Size": "integer",
       "Storage_Path": "text",
       "Uploaded_By_User_ID": "text",
-      "Uploaded_At": "text"
-    }
+      "Uploaded_At": "text",
+      "Organization_ID": "uuid"
+    },
+    "relationships": [
+      "Log_ID -> activities.Log_ID"
+    ]
   },
   "comment_reactions": {
     "columns": {
       "Reaction_ID": "text",
       "Comment_ID": "text",
       "User_ID": "text",
-      "Emoji": "text"
-    }
+      "Emoji": "text",
+      "Organization_ID": "uuid"
+    },
+    "relationships": [
+      "Comment_ID -> task_comments.Comment_ID",
+      "User_ID -> users.User_ID"
+    ]
   },
   "contacts": {
     "columns": {
@@ -58,12 +72,22 @@
       "Organization_Name": "text",
       "Contact_Type": "text",
       "Source": "text",
-      "Created_Date": "text",
+      "Created_Date": "date",
       "Owner_ID": "text",
-      "Avatar_Data_URL": "text",
-      "Org_Avatar_Data_URL": "text",
       "Created_At": "timestamp with time zone",
-      "Updated_At": "timestamp with time zone"
+      "Updated_At": "timestamp with time zone",
+      "Organization_ID": "uuid"
+    },
+    "relationships": [
+      "Owner_ID -> users.User_ID"
+    ],
+    "values": {
+      "Contact_Type": [
+        "Lead"
+      ],
+      "Source": [
+        "Web"
+      ]
     }
   },
   "deal_alert_rules": {
@@ -80,8 +104,12 @@
       "Created_At": "timestamp with time zone",
       "Updated_At": "timestamp with time zone",
       "Created_By_User_ID": "text",
-      "Rule_Type": "text"
-    }
+      "Rule_Type": "text",
+      "Organization_ID": "uuid"
+    },
+    "relationships": [
+      "Created_By -> users.User_ID"
+    ]
   },
   "deal_attachments": {
     "columns": {
@@ -93,28 +121,51 @@
       "Storage_Path": "text",
       "Media_Type": "text",
       "Uploaded_By_User_ID": "text",
-      "Uploaded_At": "timestamp with time zone"
-    }
+      "Uploaded_At": "timestamp with time zone",
+      "Organization_ID": "uuid"
+    },
+    "relationships": [
+      "Deal_ID -> deals.Deal_ID",
+      "Uploaded_By_User_ID -> users.User_ID"
+    ]
   },
   "deal_contacts": {
     "columns": {
       "Deal_ID": "text",
       "Contact_ID": "text",
-      "Is_Primary": "boolean"
-    }
+      "Is_Primary": "boolean",
+      "Organization_ID": "uuid"
+    },
+    "relationships": [
+      "Deal_ID -> deals.Deal_ID",
+      "Contact_ID -> contacts.Contact_ID"
+    ]
   },
   "deal_team_members": {
     "columns": {
       "Deal_ID": "text",
-      "User_ID": "text"
-    }
+      "User_ID": "text",
+      "Organization_ID": "uuid"
+    },
+    "relationships": [
+      "Deal_ID -> deals.Deal_ID",
+      "User_ID -> users.User_ID"
+    ]
   },
   "deal_types": {
     "columns": {
       "Type_ID": "text",
       "Label": "text",
       "Is_Active": "boolean",
-      "Sort_Order": "integer"
+      "Sort_Order": "integer",
+      "Organization_ID": "uuid"
+    },
+    "values": {
+      "Label": [
+        "Product",
+        "Service",
+        "Subscription"
+      ]
     }
   },
   "deals": {
@@ -125,7 +176,7 @@
       "Pipeline_ID": "text",
       "Current_Stage": "text",
       "Deal_Value": "double precision",
-      "Expected_Close_Date": "text",
+      "Expected_Close_Date": "date",
       "Probability_Percentage": "integer",
       "Win_Loss_Reason": "text",
       "Owner_ID": "text",
@@ -143,7 +194,35 @@
       "Sale_Type": "text",
       "Region_Name": "text",
       "Territory_Name": "text",
-      "Region": "text"
+      "Region": "text",
+      "Is_Favorite": "boolean",
+      "Rag_Status": "text",
+      "Organization_ID": "uuid"
+    },
+    "relationships": [
+      "Associated_Contact_ID -> contacts.Contact_ID",
+      "Pipeline_ID -> pipelines.Pipeline_ID",
+      "Owner_ID -> users.User_ID"
+    ],
+    "values": {
+      "Status": [
+        "Open"
+      ],
+      "Current_Stage": [
+        "Lead"
+      ],
+      "Deal_Type": [
+        "Product"
+      ],
+      "Sale_Type": [
+        "Pipeline"
+      ],
+      "Region": [
+        "Madhya Pradesh"
+      ],
+      "Deal_Source": [
+        "WEB"
+      ]
     }
   },
   "events_log": {
@@ -157,7 +236,8 @@
       "Object_ID": "text",
       "Object_Name": "text",
       "Before_State": "text",
-      "After_State": "text"
+      "After_State": "text",
+      "Organization_ID": "uuid"
     }
   },
   "line_items": {
@@ -168,14 +248,20 @@
       "Quantity": "integer",
       "Unit_Price_At_Sale": "double precision",
       "Discount_Amount": "double precision",
-      "Total_Line_Value": "double precision"
-    }
+      "Total_Line_Value": "double precision",
+      "Organization_ID": "uuid"
+    },
+    "relationships": [
+      "Deal_ID -> deals.Deal_ID",
+      "Product_ID -> products.Product_ID"
+    ]
   },
   "pipelines": {
     "columns": {
       "Pipeline_ID": "text",
       "Pipeline_Name": "text",
-      "Stages_JSON": "jsonb"
+      "Stages_JSON": "jsonb",
+      "Organization_ID": "uuid"
     }
   },
   "products": {
@@ -186,14 +272,14 @@
       "Type": "text",
       "Unit_Price": "double precision",
       "Description": "text",
-      "Is_Active": "boolean"
-    }
-  },
-  "schema_migrations": {
-    "columns": {
-      "id": "integer",
-      "filename": "text",
-      "executed_at": "timestamp with time zone"
+      "Is_Active": "boolean",
+      "Organization_ID": "uuid"
+    },
+    "values": {
+      "Type": [
+        "Product",
+        "Subscription"
+      ]
     }
   },
   "task_attachments": {
@@ -205,8 +291,13 @@
       "File_Size": "integer",
       "Storage_Path": "text",
       "Uploaded_By": "text",
-      "Uploaded_At": "timestamp with time zone"
-    }
+      "Uploaded_At": "timestamp with time zone",
+      "Organization_ID": "uuid"
+    },
+    "relationships": [
+      "Task_ID -> tasks.Task_ID",
+      "Uploaded_By -> users.User_ID"
+    ]
   },
   "task_comments": {
     "columns": {
@@ -216,8 +307,13 @@
       "User_Name": "text",
       "Content": "text",
       "Attachment_URL": "text",
-      "Created_At": "timestamp with time zone"
-    }
+      "Created_At": "timestamp with time zone",
+      "Organization_ID": "uuid"
+    },
+    "relationships": [
+      "Task_ID -> tasks.Task_ID",
+      "User_ID -> users.User_ID"
+    ]
   },
   "task_notifications": {
     "columns": {
@@ -226,8 +322,13 @@
       "Task_ID": "text",
       "Message": "text",
       "Is_Read": "boolean",
-      "Created_At": "timestamp with time zone"
-    }
+      "Created_At": "timestamp with time zone",
+      "Organization_ID": "uuid"
+    },
+    "relationships": [
+      "User_ID -> users.User_ID",
+      "Task_ID -> tasks.Task_ID"
+    ]
   },
   "tasks": {
     "columns": {
@@ -236,11 +337,16 @@
       "Description": "text",
       "Assigned_To": "text",
       "Assigned_By": "text",
-      "Due_Date": "text",
+      "Due_Date": "date",
       "Status": "text",
       "Is_Read": "boolean",
-      "Created_At": "timestamp with time zone"
-    }
+      "Created_At": "timestamp with time zone",
+      "Organization_ID": "uuid"
+    },
+    "relationships": [
+      "Assigned_To -> users.User_ID",
+      "Assigned_By -> users.User_ID"
+    ]
   },
   "user_alert_states": {
     "columns": {
@@ -250,8 +356,12 @@
       "Status": "text",
       "Snooze_Until": "timestamp with time zone",
       "Updated_At": "timestamp with time zone",
-      "Dismissed_At": "timestamp with time zone"
-    }
+      "Dismissed_At": "timestamp with time zone",
+      "Organization_ID": "uuid"
+    },
+    "relationships": [
+      "User_ID -> users.User_ID"
+    ]
   },
   "users": {
     "columns": {
@@ -261,7 +371,6 @@
       "Email": "text",
       "Role": "text",
       "Status": "text",
-      "Avatar_Data_URL": "text",
       "Avatar_Updated_At": "text",
       "Phone_Number": "text",
       "Organization_Name": "text",
@@ -271,7 +380,19 @@
       "Updated_At": "timestamp with time zone",
       "Region_Name": "text",
       "Territory_Name": "text",
-      "Region": "text"
+      "Region": "text",
+      "Organization_ID": "uuid",
+      "Mobile_Number": "text"
+    },
+    "values": {
+      "Role": [
+        "Sales_Rep",
+        "System_Admin"
+      ],
+      "Status": [
+        "Active",
+        "NEW"
+      ]
     }
   }
 }

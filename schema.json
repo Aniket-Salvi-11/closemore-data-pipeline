@@ -31,7 +31,13 @@
     },
     "relationships": [
       "Logged_By_User_ID -> users.User_ID"
-    ]
+    ],
+    "values": {
+      "Activity_Type": [
+        "Call",
+        "Note"
+      ]
+    }
   },
   "activity_attachments": {
     "columns": {
@@ -83,9 +89,15 @@
     ],
     "values": {
       "Contact_Type": [
-        "Lead"
+        "Customer",
+        "Lead",
+        "Partner"
       ],
       "Source": [
+        "Event",
+        "LinkedIn",
+        "Outbound",
+        "Referral",
         "Web"
       ]
     }
@@ -206,21 +218,58 @@
     ],
     "values": {
       "Status": [
-        "Open"
+        "Lost",
+        "Open",
+        "Won"
       ],
       "Current_Stage": [
-        "Lead"
+        "Closed won",
+        "Designed",
+        "Developed",
+        "Lead",
+        "Negotiated",
+        "New",
+        "Post 1st call Interest",
+        "Pre-Close",
+        "Proposed",
+        "Response",
+        "Verified"
       ],
       "Deal_Type": [
-        "Product"
+        "Product",
+        "Service",
+        "Subscription"
       ],
       "Sale_Type": [
+        "Cover",
+        "Forecast",
         "Pipeline"
       ],
       "Region": [
-        "Madhya Pradesh"
+        "America",
+        "australia",
+        "Australia",
+        "east",
+        "east ",
+        "East",
+        "GLOBAL",
+        "Indore",
+        "Japan",
+        "LATAM",
+        "Madhya Pradesh",
+        "North",
+        "SOUTH",
+        "west",
+        "West",
+        "WEST"
       ],
       "Deal_Source": [
+        "EVENT",
+        "LI",
+        "OUT",
+        "REF",
+        "TAW",
+        "web",
         "WEB"
       ]
     }
@@ -237,7 +286,8 @@
       "Object_Name": "text",
       "Before_State": "text",
       "After_State": "text",
-      "Organization_ID": "uuid"
+      "Organization_ID": "uuid",
+      "Client_Source": "character varying"
     }
   },
   "line_items": {
@@ -278,6 +328,7 @@
     "values": {
       "Type": [
         "Product",
+        "Service",
         "Subscription"
       ]
     }
@@ -346,7 +397,13 @@
     "relationships": [
       "Assigned_To -> users.User_ID",
       "Assigned_By -> users.User_ID"
-    ]
+    ],
+    "values": {
+      "Status": [
+        "Done",
+        "Open"
+      ]
+    }
   },
   "user_alert_states": {
     "columns": {
@@ -386,12 +443,15 @@
     },
     "values": {
       "Role": [
+        "Executive",
+        "Sales_Admin",
         "Sales_Rep",
         "System_Admin"
       ],
       "Status": [
         "Active",
-        "NEW"
+        "NEW",
+        "Pending_Approval"
       ]
     }
   }
