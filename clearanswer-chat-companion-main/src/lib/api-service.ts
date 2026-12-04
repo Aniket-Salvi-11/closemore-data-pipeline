@@ -120,6 +120,8 @@ export interface AskResponse {
   people_more?: PersonRef[];
   /** Optional: id of this answer, used to send 👍/👎 feedback. */
   request_id?: string;
+  /** Optional: set when the question failed. The "Ref" the user can report (same as request_id). */
+  error_ref?: string;
   /** Optional: how long the backend took, in milliseconds. */
   elapsed_ms?: number;
 }
@@ -133,11 +135,14 @@ export interface HistoryTurn {
 /** Typed error so the UI can show a clear, friendly message. */
 export class ApiError extends Error {
   status: number | undefined;
+  /** The backend's reference for this failure, when it sent one ("ref"). */
+  ref: string | undefined;
 
-  constructor(message: string, status?: number | undefined) {
+  constructor(message: string, status?: number | undefined, ref?: string | undefined) {
     super(message);
     this.name = "ApiError";
     this.status = status;
+    this.ref = ref;
   }
 }
 
@@ -263,16 +268,18 @@ export async function askQuestion(
     if (!response.ok) {
       // Try to surface a message the backend sent; fall back to the status code.
       let message = `The backend responded with an error (HTTP ${response.status}).`;
+      let ref: string | undefined;
       try {
         const data = await response.json();
         const detail = data?.message ?? data?.error ?? data?.detail;
         if (typeof detail === "string" && detail.trim()) message = detail;
+        if (typeof data?.ref === "string" && data.ref.trim()) ref = data.ref.trim();
       } catch {
         // Non-JSON error body — keep the generic message.
       }
       // Not identified, or the user is unknown or inactive: back to the picker.
       if (response.status === 401) reportUnauthorized();
-      throw new ApiError(message, response.status);
+      throw new ApiError(message, response.status, ref);
     }
 
     const data = await response.json();
@@ -300,6 +307,8 @@ export async function askQuestion(
       typeof data?.request_id === "string" && data.request_id.trim()
         ? data.request_id.trim()
         : null;
+    const errorRef =
+      typeof data?.error_ref === "string" && data.error_ref.trim() ? data.error_ref.trim() : null;
     const elapsed =
       typeof data?.elapsed_ms === "number" &&
       Number.isFinite(data.elapsed_ms) &&
@@ -321,6 +330,7 @@ export async function askQuestion(
       ...(peopleMore.length > 0 ? { people_more: peopleMore } : {}),
       ...(choicePrompt && choices.length > 0 ? { choice_prompt: choicePrompt } : {}),
       ...(requestId ? { request_id: requestId } : {}),
+      ...(errorRef ? { error_ref: errorRef } : {}),
       ...(elapsed !== null ? { elapsed_ms: elapsed } : {}),
     };
   } catch (error) {

@@ -4,6 +4,7 @@ import { thinkingStage } from "@/lib/thinking-stages";
 import type { AnswerChoice } from "@/lib/api-service";
 import type { ChatMessage } from "@/hooks/use-chat";
 import { AnswerActions } from "@/components/chat/AnswerActions";
+import { RefCode } from "@/components/chat/RefCode";
 import { AnswerText } from "@/components/chat/AnswerText";
 import { ChoiceButtons } from "@/components/chat/ChoiceButtons";
 import { PeopleChips } from "@/components/chat/PeopleChips";
@@ -283,10 +284,12 @@ export function ThinkingIndicator() {
 interface ErrorNoticeProps {
   message: string;
   onRetry: () => void;
+  /** The backend's reference for this failure, when it sent one. */
+  errorRef?: string | undefined;
 }
 
 /** Inline, non-blocking error card with a retry action. */
-export function ErrorNotice({ message, onRetry }: ErrorNoticeProps) {
+export function ErrorNotice({ message, onRetry, errorRef }: ErrorNoticeProps) {
   return (
     <div
       role="alert"
@@ -295,7 +298,10 @@ export function ErrorNotice({ message, onRetry }: ErrorNoticeProps) {
         "sm:flex-row sm:items-center sm:justify-between",
       )}
     >
-      <p className="text-sm leading-relaxed text-destructive">{message}</p>
+      <div>
+        <p className="text-sm leading-relaxed text-destructive">{message}</p>
+        {errorRef ? <RefCode code={errorRef} className="mt-1" /> : null}
+      </div>
       <button
         type="button"
         onClick={onRetry}

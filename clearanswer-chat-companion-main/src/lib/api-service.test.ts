@@ -63,6 +63,21 @@ describe("askQuestion (real backend)", () => {
     expect((await askQuestion("q", [])).route).toBeUndefined();
   });
 
+  it("reads error_ref of a failed answer, and the ref of an HTTP error", async () => {
+    fetchMock.mockResolvedValueOnce(
+      json({ answer: "Sorry", route: "ERROR", error_ref: "313a1f59" }),
+    );
+    expect((await askQuestion("q", [], "s1")).error_ref).toBe("313a1f59");
+    fetchMock.mockResolvedValueOnce(json({ answer: "ok" }));
+    expect((await askQuestion("q", [], "s1")).error_ref).toBeUndefined();
+    fetchMock.mockResolvedValueOnce(
+      json({ detail: "Internal server error.", ref: "9f8e7d6c" }, 500),
+    );
+    const caught = await askQuestion("q", [], "s1").catch((e: unknown) => e);
+    expect(caught).toBeInstanceOf(ApiError);
+    expect((caught as ApiError).ref).toBe("9f8e7d6c");
+  });
+
   it("on 401 clears the active user and throws", async () => {
     fetchMock.mockResolvedValueOnce(json({ detail: "x" }, 401));
     await expect(askQuestion("q", [])).rejects.toBeInstanceOf(ApiError);

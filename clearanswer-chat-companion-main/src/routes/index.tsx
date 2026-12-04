@@ -154,7 +154,9 @@ function ChatScreen() {
                 </RowCardSource>
               ))}
               {status === "thinking" && <ThinkingIndicator />}
-              {error && <ErrorNotice message={error.message} onRetry={retry} />}
+              {error && (
+                <ErrorNotice message={error.message} onRetry={retry} errorRef={error.ref} />
+              )}
             </div>
           )}
         </div>

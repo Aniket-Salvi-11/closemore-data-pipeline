@@ -72,6 +72,7 @@ import guardrails
 import schema_check
 import schema_format
 import session_logger
+import log_uploader                         # LOGS: failure / feedback index + copy of the logs to S3 (LOG_S3_BUCKET)
 import entity_lookup
 import sql_templates
 import result_view
@@ -2719,6 +2720,21 @@ def _warm_models():
 if os.environ.get("WARM_MODELS", "1") == "1" and UNDERSTAND_ENABLED:
     threading.Thread(target=_warm_models, daemon=True).start()
 
+log_uploader.start()                     # LOGS: copies the logs to S3 every LOG_UPLOAD_MINUTES (off when LOG_S3_BUCKET is empty)
+
+# LOGS: the answer of the current request, so a failed one gets error_ref ("Ref: ..." in the UI). ask() writes the log
+# right after _handle() returns; this listener runs at that moment, in the same request.
+_turn_response = ContextVar("turn_response", default=None)
+
+
+def _mark_failure(record, _base):
+    resp = _turn_response.get()
+    if resp is not None and record.get("request_id") == getattr(resp, "request_id", None)             and log_uploader.is_failure(record):
+        resp.error_ref = record["request_id"]
+
+
+session_logger.add_listener(_mark_failure)
+
 # The CPU model endpoints handle one request at a time; queue instead of piling up.
 _pipeline_lock = threading.Lock()
 
@@ -2747,6 +2763,7 @@ class AskResponse(BaseModel):
     choices: list[dict] | None = None   # optional: clickable answers to "which one?" -- [{label, value}]; send value as the next question
     tables: list[dict] | None = None    # optional: several titled tables ("everything about X") -- [{title, columns, rows, truncated}]
     request_id: str | None = None      # optional: id of this answer, for POST /feedback
+    error_ref: str | None = None       # optional: set when the question failed -- the "Ref" the user can report (= request_id)
     elapsed_ms: int | None = None      # optional: time the backend took for this answer
     people: list[dict] | None = None   # optional: several people in one answer -- [{letter, name, label}]; the tables' "Person" column holds the letter
     people_more: list[dict] | None = None   # optional: the other choices from the same list (not in this answer), usable by letter
@@ -2782,6 +2799,7 @@ def feedback(body: FeedbackRequest, user: rbac.CurrentUser = Depends(rbac.get_cu
     except Exception as e:
         log.warning(f"could not write feedback: {e}")
         raise HTTPException(status_code=500, detail="Feedback could not be saved.")
+    log_uploader.record_feedback(record)                                      # LOGS: feedback index (never raises)
     log.info(f"feedback {rating} for {body.request_id} from {user.user_id}")
     return {"ok": True, "request_id": body.request_id, "rating": rating}
 
@@ -2853,6 +2871,15 @@ def ask(req: AskRequest, user: rbac.CurrentUser = Depends(rbac.get_current_user)
 def _handle(req, question):
     """Every unexpected error becomes a normal ERROR answer (HTTP 200, non-empty text), so the frontend can show it.
     HTTPException passes through unchanged."""
+    user = rbac.request_user()
+    session_logger.note(user_id=getattr(user, "user_id", None), role=getattr(user, "role", None))   # LOGS: who asked
+    _turn_response.set(None)
+    resp = _handle_answer(req, question)
+    _turn_response.set(resp)                 # LOGS: _mark_failure() adds the Ref when the log calls this a failure
+    return resp
+
+
+def _handle_answer(req, question):
     try:
         return _handle_question(req, question)
     except HTTPException:

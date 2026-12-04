@@ -9,6 +9,7 @@ import json
 import os
 import re
 import sys
+import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -2161,6 +2162,128 @@ def test_4_small_talk_is_varied_personal_and_needs_no_model():
     finally:
         restore()
 
+
+# ======================================================================= Part 19: logs -- Ref, failure / feedback index, S3 upload
+LU = server.log_uploader
+
+
+def _index(kind):
+    import glob as _glob
+    lines = []
+    for path in sorted(_glob.glob(os.path.join(server.session_logger.LOG_DIR, f"index_{kind}_*.jsonl"))):
+        lines += [json.loads(x) for x in open(path, encoding="utf-8").read().splitlines() if x.strip()]
+    return lines
+
+
+def test_failed_answer_has_a_ref_and_is_in_the_error_index():
+    patch(server.guardrails, "check_input", lambda q: 1 / 0)
+    try:
+        before = len(_index("errors"))
+        b = ask("how many deals")
+        assert b.json()["route"] == "ERROR" and b.json()["error_ref"] == b.json()["request_id"]
+        new = _index("errors")[before:]
+        assert len(new) == 1 and new[0]["ref"] == b.json()["request_id"]
+        assert new[0]["user_id"] == "seed-u-1" and new[0]["question"] == "how many deals"
+        assert new[0]["log_key"].endswith(f"/user=seed-u-1/{new[0]['log_file']}")
+        assert new[0]["error"]                                       # the reason, for the developer
+    finally:
+        restore()
+
+
+def test_good_answer_has_no_ref_and_no_error_line():
+    _setup(); _capture_pipeline(); _fake_models({})
+    try:
+        before = len(_index("errors"))
+        b = ask_as("seed-u-1", "hi")
+        assert b.get("error_ref") is None and len(_index("errors")) == before
+        rec = json.loads(open(server.session_logger.session_file("sess-test-0001") or
+                              server.session_logger._bases[next(iter(server.session_logger._bases))] + ".jsonl",
+                              encoding="utf-8").read().splitlines()[-1])
+        assert rec["user_id"] and rec["role"]                        # every record says who asked
+    finally:
+        restore()
+
+
+def test_feedback_goes_to_the_feedback_index_with_its_log():
+    _setup(); _capture_pipeline(); _fake_models({})
+    try:
+        rid = ask_as("seed-u-1", "hi")["request_id"]
+        client.post("/feedback", json={"request_id": rid, "rating": "down", "comment": "wrong"},
+                    headers={"X-Demo-User": "seed-u-1"})
+        last = _index("feedback")[-1]
+        assert last["ref"] == rid and last["rating"] == "down" and last["comment"] == "wrong"
+        assert last["user_id"] == "seed-u-1" and last["question"] == "hi"
+    finally:
+        restore()
+
+
+def test_s3_paths_by_date_user_and_server():
+    d = tempfile.mkdtemp()
+    sess = os.path.join(d, "session_20261204-165236_a6288c7a.jsonl")
+    with open(sess, "w", encoding="utf-8") as f:
+        f.write(json.dumps({"request_id": "r1", "user_id": "seed-u-1"}) + "\n")
+    patch(LU, "LOG_S3_PREFIX", "copilot-logs/demo/")
+    os.environ["LOG_HOST"] = "srv1"
+    try:
+        assert LU.key_for(sess) == "copilot-logs/demo/2026/12/04/user=seed-u-1/session_20261204-165236_a6288c7a.jsonl"
+        assert LU.key_for(os.path.join(d, "session_20261204_nosession.jsonl")).endswith(
+            "2026/12/04/user=_nosession/session_20261204_nosession.jsonl")
+        assert LU.key_for(os.path.join(d, "index_errors_20261204.jsonl")) == "copilot-logs/demo/index/errors/2026-12-04/srv1.jsonl"
+        assert LU.key_for(os.path.join(d, "index_feedback_20261204.jsonl")) == "copilot-logs/demo/index/feedback/2026-12-04/srv1.jsonl"
+        assert LU.key_for(os.path.join(d, "server.log.2026-12-03")) == "copilot-logs/demo/server/2026-12-03/srv1.log"
+        for skip in ("session_20261204-165236_a6288c7a.txt", "feedback.jsonl", "audit.jsonl", ".upload_state.json"):
+            assert LU.key_for(os.path.join(d, skip)) is None, skip
+    finally:
+        os.environ.pop("LOG_HOST", None)
+        restore()
+
+
+class _FakeS3:
+    def __init__(self, fail=False):
+        self.puts, self.fail = [], fail
+
+    def put_object(self, **kw):
+        if self.fail:
+            raise RuntimeError("AccessDenied")
+        self.puts.append(kw)
+
+
+def test_upload_sends_only_changed_files_encrypted_and_never_raises():
+    d = tempfile.mkdtemp()
+    with open(os.path.join(d, "index_errors_20261204.jsonl"), "w") as f:
+        f.write("{}\n")
+    with open(os.path.join(d, "notes.txt"), "w") as f:
+        f.write("not a log")
+    fake = _FakeS3()
+    patch(server.session_logger, "LOG_DIR", d)
+    patch(LU, "LOG_S3_BUCKET", "demo-bucket"); patch(LU, "_client", fake); patch(LU, "LOG_S3_KMS_KEY", "")
+    try:
+        assert LU.upload_changed() == {"uploaded": 1, "failed": 0}
+        assert fake.puts[0]["Bucket"] == "demo-bucket" and fake.puts[0]["ServerSideEncryption"] == "AES256"
+        assert LU.upload_changed() == {"uploaded": 0, "failed": 0}            # unchanged: not sent again
+        with open(os.path.join(d, "index_errors_20261204.jsonl"), "a") as f:
+            f.write("{}\n")
+        patch(LU, "LOG_S3_KMS_KEY", "arn:aws:kms:ap-south-1:1:key/abc")
+        assert LU.upload_changed()["uploaded"] == 1
+        assert fake.puts[-1]["ServerSideEncryption"] == "aws:kms" and fake.puts[-1]["SSEKMSKeyId"].endswith("key/abc")
+        with open(os.path.join(d, "index_errors_20261204.jsonl"), "a") as f:
+            f.write("{}\n")
+        patch(LU, "_client", _FakeS3(fail=True))
+        assert LU.upload_changed() == {"uploaded": 0, "failed": 1}            # a warning, no exception
+        patch(LU, "LOG_S3_BUCKET", "")
+        assert LU.upload_changed() == {"uploaded": 0, "failed": 0}            # off when no bucket
+    finally:
+        restore()
+
+
+def test_upload_refuses_a_prefix_inside_the_documents_folder():
+    patch(LU, "LOG_S3_BUCKET", "demo-bucket"); patch(LU, "LOG_S3_PREFIX", "rbac-demo/logs/"); patch(LU, "_thread", None)
+    os.environ["DOCS_PREFIX"] = "rbac-demo/"
+    try:
+        assert LU.start() is False and LU._thread is None
+    finally:
+        os.environ.pop("DOCS_PREFIX", None)
+        restore()
 
 
 if __name__ == "__main__":

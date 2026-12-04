@@ -43,6 +43,8 @@ export interface ChatMessage {
   createdAt?: number;
   /** Id of this answer, used to send feedback. */
   request_id?: string;
+  /** Set when the question failed: the "Ref" shown under the answer. */
+  error_ref?: string;
   /** How long the backend took, in milliseconds. */
   elapsed_ms?: number;
   /** The user's 👍/👎 for this answer. */
@@ -56,6 +58,8 @@ export interface ChatError {
   question: string;
   /** Human-readable reason shown in the UI. */
   message: string;
+  /** The backend's reference for this failure, when it sent one. */
+  ref?: string;
 }
 
 type ChatStatus = "idle" | "thinking";
@@ -176,6 +180,7 @@ export function useChat() {
         choices,
         tables,
         request_id,
+        error_ref,
         elapsed_ms,
         people,
         people_more,
@@ -196,6 +201,7 @@ export function useChat() {
           ...(choices ? { choices } : {}),
           ...(tables ? { tables } : {}),
           ...(request_id ? { request_id } : {}),
+          ...(error_ref ? { error_ref } : {}),
           ...(people ? { people } : {}),
           ...(people_more ? { people_more } : {}),
           ...(choice_prompt ? { choice_prompt } : {}),
@@ -207,7 +213,8 @@ export function useChat() {
         caught instanceof ApiError
           ? caught.message
           : "Something went wrong while getting the answer. Please try again.";
-      setError({ question, message });
+      const ref = caught instanceof ApiError ? caught.ref : undefined;
+      setError({ question, message, ...(ref ? { ref } : {}) });
     } finally {
       setStatus("idle");
       inFlight.current = false;
