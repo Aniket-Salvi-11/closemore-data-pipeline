@@ -1096,6 +1096,7 @@ def _explain(conn, sql):
         cur.execute("EXPLAIN " + sql.rstrip().rstrip(";"))
         cur.fetchall()
         cur.close()
+        conn.rollback()                  # end the transaction now (see _execute)
         return None
     except Exception as e:
         try:
@@ -1116,6 +1117,10 @@ def _execute(conn, sql):
         rows = cur.fetchall()
         columns = [d[0] for d in cur.description] if cur.description else []
         cur.close()
+        # End the read-only transaction now. Otherwise the connection waits "idle in transaction" while the model
+        # writes the next query, and the database closes it after 60 s (copilot_app: idle_in_transaction_session_timeout)
+        # -- which happened when the model server was busy with other questions.
+        conn.rollback()
         return rows, columns, None
     except Exception as e:
         try:
