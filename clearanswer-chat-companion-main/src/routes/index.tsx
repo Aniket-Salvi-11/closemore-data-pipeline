@@ -5,7 +5,7 @@ import { ChatComposer } from "@/components/chat/ChatComposer";
 import { JumpToLatest } from "@/components/chat/JumpToLatest";
 import { RowCardArea, RowCardSource } from "@/components/chat/RowCard";
 import { CleoLauncher } from "@/components/cleo/CleoLauncher";
-import { CleoPanel, PoweredBy, useRoomyPanel } from "@/components/cleo/CleoPanel";
+import { CleoPanel, PoweredBy, usePanelSize, useRoomyPanel } from "@/components/cleo/CleoPanel";
 import { DemoGate } from "@/components/demo/DemoGate";
 import { DemoHeaderControls } from "@/components/demo/DemoHeaderControls";
 import { useChat } from "@/hooks/use-chat";
@@ -58,6 +58,9 @@ function ChatScreen() {
   const isEmpty = messages.length === 0 && !error;
   // Wide / full screen on a desktop window: roomy layout. Small panel and phones: slim layout.
   const roomy = useRoomyPanel();
+  const panelSize = usePanelSize();
+  // Full screen has lots of room, so its row cards are wider (420 px instead of 340 px).
+  const fullScreen = roomy && panelSize === "full";
 
   // The messages scroll inside the panel, not the page.
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -116,7 +119,7 @@ function ChatScreen() {
 
       {/* Row detail cards open over the conversation and the input box: from the bottom in the small
           panel and on phones, on the right in wide / full screen (the chat then moves aside). */}
-      <RowCardArea mode={roomy ? "side" : "sheet"}>
+      <RowCardArea mode={roomy ? "side" : "sheet"} wide={fullScreen}>
         {/* Conversation area: scrolls inside the panel */}
         <div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto px-4">
           {isEmpty ? (

@@ -308,6 +308,7 @@ export function ResultTable({
     const view = (
       <RowCardView
         mode={area ? area.mode : "inline"}
+        wide={area?.wide ?? false}
         title={title}
         position={positionText}
         source={source}
@@ -329,7 +330,10 @@ export function ResultTable({
         {showSearch ? (
           <div className="relative w-full max-w-60">
             <Search
-              className="pointer-events-none absolute left-2 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground"
+              className={cn(
+                "pointer-events-none absolute left-2 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground",
+                searching && "text-primary",
+              )}
               aria-hidden="true"
             />
             <input
@@ -341,7 +345,10 @@ export function ResultTable({
               }}
               placeholder="Search this table"
               aria-label="Search this table"
-              className="h-8 w-full rounded-md border border-input bg-background pl-7 pr-7 text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring [&::-webkit-search-cancel-button]:hidden"
+              className={cn(
+                "h-8 w-full rounded-md border border-input bg-background pl-7 pr-7 text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring [&::-webkit-search-cancel-button]:hidden",
+                searching && "border-primary",
+              )}
             />
             {searching ? (
               <button
@@ -493,8 +500,8 @@ export function ResultTable({
                         className={cn(
                           "shrink-0 rounded p-0.5 focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                           isPinned
-                            ? "text-primary"
-                            : "text-muted-foreground opacity-0 hover:text-primary group-hover/head:opacity-100",
+                            ? "text-brand-orange"
+                            : "text-muted-foreground opacity-0 hover:text-brand-orange group-hover/head:opacity-100",
                         )}
                       >
                         <PinIcon className="size-3.5" aria-hidden="true" />

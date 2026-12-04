@@ -22,6 +22,8 @@ export type RowCardMode = "sheet" | "side";
 
 interface RowCardContextValue {
   mode: RowCardMode;
+  /** Side mode with lots of room (full screen, zoomed table): a wider card, 420 px instead of 340 px. */
+  wide: boolean;
   /** The element the card is drawn into (a layer over the area). */
   host: HTMLElement | null;
   /** The table whose card is open. Only one card at a time per area. */
@@ -60,11 +62,14 @@ export function useDesktopWidth(): boolean {
  */
 export function RowCardArea({
   mode,
+  wide = false,
   className,
   contentClassName,
   children,
 }: {
   mode: RowCardMode;
+  /** A wider side card (420 px) for full screen and the zoomed table. */
+  wide?: boolean;
   className?: string;
   contentClassName?: string;
   children: ReactNode;
@@ -76,8 +81,8 @@ export function RowCardArea({
     [],
   );
   const value = useMemo(
-    () => ({ mode, host, activeId, setActiveId }),
-    [mode, host, activeId, setActiveId],
+    () => ({ mode, wide, host, activeId, setActiveId }),
+    [mode, wide, host, activeId, setActiveId],
   );
   const sideOpen = mode === "side" && activeId !== null;
   return (
@@ -87,14 +92,19 @@ export function RowCardArea({
           data-row-card-content=""
           className={cn(
             "flex min-h-0 flex-1 flex-col motion-safe:transition-[margin] motion-safe:duration-200 motion-safe:ease-out",
-            sideOpen && "mr-[min(340px,88%)]",
+            sideOpen && (wide ? "mr-[min(420px,88%)]" : "mr-[min(340px,88%)]"),
             contentClassName,
           )}
         >
           {children}
         </div>
-        {/* The card is drawn here, above the content. Clicks pass through except on the card itself. */}
-        <div ref={setHost} className="pointer-events-none absolute inset-0 z-20" />
+        {/* The card is drawn here, above the content. Clicks pass through except on the card itself.
+            Hidden while no card is open: an empty layer over the chat made the browser repaint
+            the tables late when scrolling (blank header / rows for a moment). */}
+        <div
+          ref={setHost}
+          className={cn("pointer-events-none absolute inset-0 z-20", activeId === null && "hidden")}
+        />
       </div>
     </RowCardContext.Provider>
   );
@@ -134,6 +144,8 @@ export interface RowCardField {
 interface RowCardViewProps {
   /** "sheet" / "side" inside an area; "inline" under the table when there is no area. */
   mode: RowCardMode | "inline";
+  /** Side mode only: 420 px instead of 340 px. */
+  wide?: boolean;
   title: string;
   /** "Row 3 of 4", "Row 2 of 3 (filtered)". */
   position: string;
@@ -155,6 +167,7 @@ interface RowCardViewProps {
  */
 export function RowCardView({
   mode,
+  wide = false,
   title,
   position,
   source,
@@ -168,6 +181,11 @@ export function RowCardView({
   const { copied, copy } = useCopied();
   const button =
     "inline-flex size-8 shrink-0 items-center justify-center rounded-lg border border-border bg-background text-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-default disabled:opacity-40 disabled:hover:bg-background";
+  // ‹ › get an orange hover (the brand's second colour); ✕ stays neutral.
+  const navButton = cn(
+    button,
+    "hover:border-brand-orange hover:bg-background hover:text-brand-orange disabled:hover:border-border disabled:hover:text-foreground",
+  );
   const from = [source?.question?.trim(), source?.time].filter(Boolean).join(" · ");
   return (
     <>
@@ -192,15 +210,17 @@ export function RowCardView({
           "pointer-events-auto flex flex-col bg-card text-card-foreground",
           mode === "sheet" &&
             cn(
-              "absolute inset-x-0 bottom-0 max-h-[80%] rounded-t-2xl border-t border-border shadow-[0_-10px_30px_rgba(10,20,35,0.18)]",
+              "absolute inset-x-0 bottom-0 max-h-[80%] rounded-t-2xl border-t-2 border-primary shadow-[0_-10px_30px_rgba(10,20,35,0.18)]",
               leaving ? "animate-row-card-down" : "animate-row-card-up",
             ),
           mode === "side" &&
             cn(
-              "absolute inset-y-0 right-0 w-[min(340px,88%)] border-l border-border shadow-[-8px_0_24px_rgba(10,20,35,0.08)]",
+              "absolute inset-y-0 right-0 border-l border-border shadow-[-8px_0_24px_rgba(10,20,35,0.08)]",
+              wide ? "w-[min(420px,88%)]" : "w-[min(340px,88%)]",
               leaving ? "animate-row-card-right-out" : "animate-row-card-right-in",
             ),
-          mode === "inline" && "relative mt-2 max-h-105 rounded-xl border border-border",
+          mode === "inline" &&
+            "relative mt-2 max-h-105 rounded-xl border border-border border-t-2 border-t-primary",
         )}
       >
         {mode === "sheet" ? (
@@ -227,7 +247,7 @@ export function RowCardView({
             disabled={!onPrev}
             aria-label="Previous row"
             title="Previous row (←)"
-            className={button}
+            className={navButton}
           >
             <ChevronLeft className="size-4" aria-hidden="true" />
           </button>
@@ -237,7 +257,7 @@ export function RowCardView({
             disabled={!onNext}
             aria-label="Next row"
             title="Next row (→)"
-            className={button}
+            className={navButton}
           >
             <ChevronRight className="size-4" aria-hidden="true" />
           </button>

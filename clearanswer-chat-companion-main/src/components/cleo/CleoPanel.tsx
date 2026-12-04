@@ -26,6 +26,11 @@ const NEXT_SIZE: Record<PanelSize, PanelSize> = { normal: "wide", wide: "full", 
 
 const PanelSizeContext = createContext<PanelSize>("normal");
 
+/** The panel's chosen size ("normal" / "wide" / "full"). */
+export function usePanelSize(): PanelSize {
+  return useContext(PanelSizeContext);
+}
+
 /**
  * True when the chat should use its roomy layout: the panel is wide or full screen on a desktop-sized
  * window. False for the small panel and on phones (narrow), where the chat uses its slim layout.

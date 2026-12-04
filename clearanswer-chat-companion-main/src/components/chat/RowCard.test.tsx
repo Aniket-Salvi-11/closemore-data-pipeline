@@ -175,4 +175,15 @@ describe("row detail card: inside the chat", () => {
     fireEvent.click(bodyRow("ZARA"));
     expect(content.className).toMatch(/mr-\[/);
   });
+  it("full screen and the zoomed table use a wider side card (420 px)", () => {
+    const { container } = render(
+      <RowCardArea mode="side" wide>
+        <ResultTable table={contacts} />
+      </RowCardArea>,
+    );
+    fireEvent.click(bodyRow("ZARA"));
+    const content = container.querySelector("[data-row-card-content]") as HTMLElement;
+    expect(content.className).toContain("mr-[min(420px,88%)]");
+    expect(card()?.className).toContain("w-[min(420px,88%)]");
+  });
 });

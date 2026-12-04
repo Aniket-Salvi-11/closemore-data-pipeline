@@ -43,7 +43,7 @@ export function FullscreenButton({ title, children }: FullscreenButtonProps) {
               Larger view. Press Escape to close.
             </DialogDescription>
           </DialogHeader>
-          <RowCardArea mode={desktop ? "side" : "sheet"}>
+          <RowCardArea mode={desktop ? "side" : "sheet"} wide>
             <div className="min-h-0 flex-1 overflow-auto">{open ? children : null}</div>
           </RowCardArea>
         </DialogContent>
