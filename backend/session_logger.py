@@ -33,6 +33,7 @@ _SID_RE = re.compile(r"^[A-Za-z0-9_-]{8,64}$")
 _current = contextvars.ContextVar("question_log", default=None)
 _lock = threading.Lock()
 _bases = {}           # session key -> file path without extension
+_listeners = []       # functions called with (record, file path without extension) after each record is written
 _log = logging.getLogger("copilot")
 
 
@@ -101,6 +102,21 @@ def finish(rec, route, answer, sql=None, sql_error=None, outcome="ok"):
     return record
 
 
+def add_listener(fn):
+    """fn(record, base_path) runs after every question's record is written (log_uploader's failure index uses it).
+    A listener that raises is reported as a warning and never breaks the request."""
+    if fn not in _listeners:
+        _listeners.append(fn)
+
+
+def session_file(session_id):
+    """The .jsonl file of a session that wrote at least one record since the server started, else None."""
+    if not (isinstance(session_id, str) and _SID_RE.match(session_id)):
+        return None
+    base = _bases.get(session_id)
+    return base + ".jsonl" if base else None
+
+
 # ---------------- files ----------------
 def _base_path(session_id):
     today = datetime.now().strftime("%Y%m%d")
@@ -127,6 +143,11 @@ def _write(session_id, record):
             f.write(json.dumps(record, ensure_ascii=False, default=str) + "\n")
         with open(base + ".txt", "a", encoding="utf-8") as f:
             f.write(render_text(record))
+    for fn in list(_listeners):
+        try:
+            fn(record, base)
+        except Exception as e:
+            _log.warning(f"log listener failed: {e}")
 
 
 def _fmt_value(v):

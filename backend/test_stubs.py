@@ -8,6 +8,7 @@ os.environ["WARM_ENTITY_INDEX"] = "0"
 os.environ["WARM_MODELS"] = "0"
 os.environ["RAG_MODE"] = "levels"          # older tests use the distance levels; judge-mode tests switch it on
 os.environ["LOG_DIR"] = tempfile.mkdtemp()
+os.environ["LOG_S3_BUCKET"] = ""          # tests never upload logs to S3
 schema = {"deals": {"columns": {"Deal_ID": "text", "Deal_Name": "text", "Owner_ID": "text", "Deal_Value": "double precision",
                                 "Current_Stage": "text", "Status": "text", "Expected_Close_Date": "date", "Updated_At": "timestamp with time zone"}},
           "users": {"columns": {"User_ID": "text", "First_Name": "text", "Last_Name": "text", "Email": "text", "Role": "text",
