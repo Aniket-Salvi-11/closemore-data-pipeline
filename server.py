@@ -100,6 +100,9 @@ if _missing:
 # server.X keeps working for the tests and tools. Tests and tools change a setting with config.override(), which sets it
 # in every file that uses it.
 # ---- split modules (imported after the environment check) ----
+from turn_state import (_turn_entities, _turn_key, _turn_notes, _turn_choices, _turn_deal_counts, _turn_pinned,
+    _turn_people, _turn_choice_prompt, _turn_letter_pin, _turn_letter_table, _turn_split, _note_entities,
+    _turn_response, _mark_failure, _store_key, _set_pending, _InBackground)
 from llm_client import (LLMError, QuestionStopped, _STOP_ID_RE, _running, _stopped_early, _running_lock, _turn_stop,
     check_stopped, _llm_failed, generate_ex, generate, _ping, _warm_models, STOPPED_MSG, _register_stop,
     _unregister_stop)
@@ -422,14 +425,6 @@ def _safety_recheck(message):
     return m.group(1).lower() if m else "unclear"
 
 
-def _store_key(session_id):
-    """Server-side session data is kept per USER + session id, so another user's session id never reads it."""
-    sid, user = session_store.valid_id(session_id), rbac.request_user()
-    if not sid or user is None or not getattr(user, "user_id", None):
-        return None
-    return "u" + hashlib.sha256(f"{user.user_id}\x00{sid}".encode("utf-8")).hexdigest()[:40]
-
-
 def _read_clarification(key, message):
     """Is this message the answer to our "which one did you mean?" question? Any message ends the pending question."""
     pend = session_store.pop_pending(key) if key else None
@@ -506,15 +501,6 @@ def _read_clarification(key, message):
     return SimpleNamespace(question=split[2] if split else pend["question"], route=pend.get("route") or "SQL",
                            pinned=chosen, note=f"Showing results for {label}.",
                            parts=(split[0], split[1]) if split else None)
-
-
-def _set_pending(key, pend):
-    """session_store.set_pending, keeping this turn's BOTH split with the "which one?" question, so the answer to it
-    runs the CRM part and the document part separately again (instead of the CRM part only)."""
-    split = _turn_split.get()
-    if split and not pend.get("split"):
-        pend = dict(pend, split=list(split))
-    session_store.set_pending(key, pend)
 
 
 def _remember_turn(key, question, route, body, sql_result=None, status=None, note=None):
@@ -2056,27 +2042,6 @@ def run_rag_retrieval(question, top_k=TOP_K):
 
 
 _rag_sources: ContextVar = ContextVar("rag_sources", default=None)       # SOURCES: chunks used for this request
-_turn_entities: ContextVar = ContextVar("turn_entities", default=None)   # people / deals this question was about (Phase 4D)
-_turn_key: ContextVar = ContextVar("turn_key", default=None)             # user + session key of this request
-_turn_notes: ContextVar = ContextVar("turn_notes", default=None)         # "Showing results for ..." lines for this answer
-_turn_choices: ContextVar = ContextVar("turn_choices", default=None)     # clickable "which one?" choices for this answer
-_turn_deal_counts: ContextVar = ContextVar("turn_deal_counts", default=None)   # user id -> deals THIS user can see (from "which one?")
-_turn_pinned: ContextVar = ContextVar("turn_pinned", default=None)       # people already chosen for this question (never ask again)
-_turn_people: ContextVar = ContextVar("turn_people", default=None)       # several people in one answer: [{letter, id, name, label}]
-_turn_choice_prompt: ContextVar = ContextVar("turn_choice_prompt", default=None)   # short "which one?" line when choices are sent
-_turn_letter_pin: ContextVar = ContextVar("turn_letter_pin", default=None)   # "deals of A, H": the people + text for templates
-_turn_letter_table: ContextVar = ContextVar("turn_letter_table", default=None)   # a NEW letter list this turn (every choice)
-_turn_split: ContextVar = ContextVar("turn_split", default=None)   # BOTH split (CRM part, document part, whole question)
-
-
-def _note_entities(entities):
-    """Remember which people / deals this question used (not the person asking: "my deals" must not become "his deals")."""
-    bucket = _turn_entities.get()
-    if bucket is None:
-        return
-    for e in entities or ():
-        if e is not None and e.detail != "the person asking" and (e.kind, e.id) not in {(x.kind, x.id) for x in bucket}:
-            bucket.append(e)
 
 
 def _sources_from(chunks):
@@ -2444,29 +2409,6 @@ def _document_part(doc_question):
     return chunks, rag_answer
 
 
-class _InBackground:
-    """Runs fn(*args) in a thread with a copy of this request's context (user, log, Stop flag). result() waits and
-    returns its value, or raises its error (QuestionStopped and model errors included) in the caller's thread."""
-
-    def __init__(self, fn, *args):
-        self._value = self._error = None
-        ctx = copy_context()
-        self._thread = threading.Thread(target=self._run, args=(ctx, fn, args), name="both-documents", daemon=True)
-        self._thread.start()
-
-    def _run(self, ctx, fn, args):
-        try:
-            self._value = ctx.run(fn, *args)
-        except BaseException as e:               # handed to the caller, never lost
-            self._error = e
-
-    def result(self):
-        self._thread.join()
-        if self._error is not None:
-            raise self._error
-        return self._value
-
-
 def _run_pipeline(question, is_retry, route=None, pinned=(), parts=None):
     """Returns (route, body, sql_result, offer_retry). route: decided by the understander, else by orchestrate().
     parts: for BOTH, (CRM part, document part) from the understander; each side then gets only its own part.
@@ -2597,16 +2539,6 @@ if os.environ.get("WARM_MODELS", "1") == "1" and UNDERSTAND_ENABLED:
     threading.Thread(target=_warm_models, daemon=True).start()
 
 log_uploader.start()                     # LOGS: copies the logs to S3 every LOG_UPLOAD_MINUTES (off when LOG_S3_BUCKET is empty)
-
-# LOGS: the answer of the current request, so a failed one gets error_ref ("Ref: ..." in the UI). ask() writes the log
-# right after _handle() returns; this listener runs at that moment, in the same request.
-_turn_response = ContextVar("turn_response", default=None)
-
-
-def _mark_failure(record, _base):
-    resp = _turn_response.get()
-    if resp is not None and record.get("request_id") == getattr(resp, "request_id", None)             and log_uploader.is_failure(record):
-        resp.error_ref = record["request_id"]
 
 
 session_logger.add_listener(_mark_failure)
