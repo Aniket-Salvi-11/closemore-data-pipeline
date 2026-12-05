@@ -5,6 +5,10 @@ code AND the Copilot folder you downloaded from GitHub, whatever you named it), 
 
 > Find CLAUDE_CODE_SETUP_TASK.md in this workspace, read it and follow it step by step.
 
+**Already set up before Update 2?** Then do only these, in this order: pull the update, Step 6 (the 2 new routes
+and the `/ask` body rule), Step 5 (restart), Step 7 (rebuild the widget), Step 8, and run the self-test with
+`--log-write-test` and `--site`. The short list for the developer is `UPDATE_2_FOR_MAIN_DEVELOPER.md`.
+
 ---
 
 ## 0. Instructions for Claude Code (read fully before doing anything)
@@ -231,7 +235,7 @@ Report.
 
 ---
 
-## Step 6. Website backend: 2 proxy endpoints + 2 document hooks
+## Step 6. Website backend: 4 proxy endpoints + 2 document hooks
 
 Use the website backend's own language, framework, router, config and HTTP client (from Step 1).
 Config values to add to the **website's** config (not hard-coded): `COPILOT_URL` (e.g. `http://localhost:8000`)
@@ -239,20 +243,23 @@ and `COPILOT_SERVICE_KEY` (same value as the AI `.env`).
 
 | Website endpoint / moment | Calls | Headers | Body |
 |---|---|---|---|
-| `POST /api/copilot/ask` (from the widget) | `POST {COPILOT_URL}/v1/ask` | `X-Copilot-Service-Key`, `X-Copilot-User-Id` | as received: `{question, session_id}` |
+| `POST /api/copilot/ask` (from the widget) | `POST {COPILOT_URL}/v1/ask` | `X-Copilot-Service-Key`, `X-Copilot-User-Id` | as received: `{question, session_id, client_request_id}` |
 | `POST /api/copilot/feedback` (from the widget) | `POST {COPILOT_URL}/v1/feedback` | same two | as received |
+| `POST /api/copilot/stop` (Stop button, Update 2) | `POST {COPILOT_URL}/v1/stop` | same two | as received: `{client_request_id}` |
+| `POST /api/copilot/question-deleted` (Update 2) | `POST {COPILOT_URL}/v1/question-deleted` | same two | as received |
 | after a PDF is saved in S3 | `POST {COPILOT_URL}/internal/index` | `X-Copilot-Service-Key` only | `{doc_id, owner_user_id, filename, region, s3_key}` |
 | after a PDF is deleted | `POST {COPILOT_URL}/internal/remove` | `X-Copilot-Service-Key` only | `{doc_id, requested_by_user_id}` |
 
-**Rules for the two proxy endpoints (all required):**
+**Rules for the four proxy endpoints (all required):**
 1. Logged-in users only; if not logged in, answer `401 {"detail":"Please log in again."}` without calling the AI.
 2. `X-Copilot-User-Id` = the user's `users."User_ID"` **from the website's own server-side session/token**.
    Never from the request body, query or browser headers. Ignore any `X-Copilot-*` header the browser sends.
 3. Send only `Content-Type: application/json` + the two headers. Do not forward the browser's cookies.
 4. Return the AI's **status code and JSON body unchanged, errors too** (make the HTTP client not throw on 4xx/5xx).
 5. Timeout **150 s**; on timeout or connection error return `504 {"detail":"The assistant is not available right now."}`.
-6. Rate limit per user (e.g. 10 per minute) → `429 {"detail":"Too many questions. Please wait a minute."}`.
-7. If the framework checks CSRF tokens, exempt these two routes (JSON only, same site; check `Origin` is the own site).
+6. Rate limit per user on `/ask` (e.g. 10 per minute) → `429 {"detail":"Too many questions. Please wait a minute."}`.
+   No rate limit on `/stop`.
+7. If the framework checks CSRF tokens, exempt these routes (JSON only, same site; check `Origin` is the own site).
 
 **Document hooks:**
 - Store test PDFs under `integration-test/` in bucket `dev-closemore`; `s3_key` must start with that folder.
@@ -271,7 +278,9 @@ app.post("/api/copilot/ask", requireLogin, async (req, res) => {
       headers: { "Content-Type": "application/json",
         "X-Copilot-Service-Key": process.env.COPILOT_SERVICE_KEY,
         "X-Copilot-User-Id": req.session.userId },          // from the website's login
-      body: JSON.stringify({ question: req.body.question, session_id: req.body.session_id }),
+      // Forward the WHOLE body (question, session_id, client_request_id). Without client_request_id the
+      // Stop button cannot stop the question on the AI side.
+      body: JSON.stringify(req.body),
       signal: AbortSignal.timeout(150_000),
     });
     res.status(r.status).type("application/json").send(await r.text());
@@ -280,8 +289,11 @@ app.post("/api/copilot/ask", requireLogin, async (req, res) => {
   }
 });
 ```
+The same handler serves `/feedback`, `/stop` and `/question-deleted`: only the two paths change
+(`/api/copilot/<name>` → `${COPILOT_URL}/v1/<name>`).
+
 **Checks** (with a real logged-in cookie): see `docs/WEBSITE_FRONTEND_GUIDE.md` §2.3 (normal question → 200;
-no login → 401; unknown `request_id` on feedback → 404, not 500). Report.
+no login → 401, also on `/stop` and `/question-deleted`; unknown `request_id` on feedback → 404, not 500). Report.
 
 ---
 

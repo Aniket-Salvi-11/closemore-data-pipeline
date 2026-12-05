@@ -18,7 +18,7 @@ Chat window (browser)  --->  Website backend: POST /api/copilot/ask  --->  AI se
 
 The browser never talks to the AI service, never sees `COPILOT_SERVICE_KEY`, and never sends a user id.
 
-## 2. Website backend: two proxy endpoints and two document hooks
+## 2. Website backend: four proxy endpoints and two document hooks
 
 Build these in whatever language and framework the website backend already uses. The AI service only sees plain
 HTTP + JSON.
@@ -27,13 +27,15 @@ HTTP + JSON.
 |---|---|---|---|
 | `POST /api/copilot/ask` | the chat widget (browser) | `POST {AI}/v1/ask` | `X-Copilot-Service-Key`, `X-Copilot-User-Id` |
 | `POST /api/copilot/feedback` | the chat widget (browser) | `POST {AI}/v1/feedback` | same two headers |
+| `POST /api/copilot/stop` | the chat widget: Stop button (Update 2) | `POST {AI}/v1/stop` | same two headers |
+| `POST /api/copilot/question-deleted` | the chat widget: 🗑 on a stopped question (Update 2) | `POST {AI}/v1/question-deleted` | same two headers |
 | after a document upload | your backend (server side) | `POST {AI}/internal/index` | `X-Copilot-Service-Key` |
 | after a document delete | your backend (server side) | `POST {AI}/internal/remove` | `X-Copilot-Service-Key` |
 
 `{AI}` is the AI service's private address, e.g. `http://copilot.internal:8000`. Keep it in your config, never in
 browser code.
 
-### 2.1 Rules for the two proxy endpoints
+### 2.1 Rules for the proxy endpoints
 
 1. **Logged-in users only.** If there is no valid session, answer `401` yourself and do not call the AI.
 2. **The user id comes from your server-side session or token check** (`users."User_ID"`), never from the request
@@ -47,20 +49,20 @@ browser code.
    default. Catch it, or turn that behaviour off, and return the AI's status code and JSON body. Otherwise the
    user sees "not available" instead of "Please log in again" (401) or the AI's own message (`detail` on 400/404).
 6. **Timeout: about 150 seconds** (the widget gives up after 150 s). If the AI does not answer in time, return
-   `504`; the widget then shows "The assistant is not available right now" and a Retry button. Questions are
-   answered one at a time, so a question can wait behind another user's.
-7. **Rate limit per user**, e.g. 10 questions per minute. Answer `429` with `{"detail": "Too many questions. Please
+   `504`; the widget then shows "The assistant is not available right now" and a Retry button. The AI answers up
+   to 4 questions at the same time (`MAX_PARALLEL_QUESTIONS`); more wait in a short queue.
+7. **Rate limit per user** on `/ask`, e.g. 10 questions per minute (not on `/stop`). Answer `429` with `{"detail": "Too many questions. Please
    wait a minute."}`; the widget shows the `detail` text.
 8. **CSRF:** the widget sends `POST` with the login cookie (`credentials: "include"`) and `Content-Type:
    application/json`, but **no CSRF token**. If your framework checks CSRF tokens on cookie sessions, exempt these
-   two endpoints (JSON only, same site, logged-in session; also check the `Origin` header is your own site).
+   endpoints (JSON only, same site, logged-in session; also check the `Origin` header is your own site).
    Or tell the AI team how your framework expects the token, and the widget will send it.
 9. **Logging:** log `request_id`, user id, status and duration. Log the question text only if your policy allows it.
 
 ### 2.2 The proxy in pseudocode
 
 ```
-on POST /api/copilot/ask (same for /feedback -> /v1/feedback):
+on POST /api/copilot/ask (same for /feedback, /stop, /question-deleted -> /v1/feedback, /v1/stop, /v1/question-deleted):
     user_id = session.current_user_id()            # your login; NOT from the request
     if not user_id: return 401 {"detail": "Please log in again."}
     if rate_limited(user_id): return 429 {"detail": "Too many questions. Please wait a minute."}

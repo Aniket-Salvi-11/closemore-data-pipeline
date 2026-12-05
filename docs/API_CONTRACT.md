@@ -36,12 +36,15 @@ Request:
 {
   "question": "tell me about Aman, Priya and Meera",
   "session_id": "a-stable-id-per-chat-window",
+  "client_request_id": "optional-id-of-this-question",
   "history": []
 }
 ```
 - `question` (required): what the user typed, or the `value` of a button they clicked.
 - `session_id` (strongly recommended): one id per chat conversation: 8 to 64 characters of letters, digits, `-` and `_` (a UUID fits). The AI keeps the
   conversation (follow-ups, "which one?" answers, letters) on its side under this id.
+- `client_request_id` (optional, Update 2): the widget's id for this one question (8 to 64 letters, digits, `-`,
+  `_`). Needed only so the Stop button can stop it (`/v1/stop`).
 - `history` (optional, legacy): `[{"role": "user"|"assistant", "content": "..."}]`. Not needed when
   `session_id` is sent.
 
@@ -64,6 +67,7 @@ Response (always present: `question`, `route`, `answer`; everything else is opti
 | `people` | list | people in this answer: `[{letter, name, label, ...}]`; table column `Person` holds the letter |
 | `people_more` | list | people from the same list not in this answer (faded "+N more" chips) |
 | `request_id` | string | id of this answer, for feedback |
+| `error_ref` | string | only when the question failed: the "Ref" code shown to the user, to report it (Update 2) |
 | `elapsed_ms` | int | time the AI took |
 
 How to display choices, letters, people chips and tables is in `FRONTEND_HANDOFF_letters_multi_select.md`.
@@ -76,6 +80,23 @@ Answers can take 5 to 60 seconds (local models), so use a timeout of at least 12
 {"request_id": "…", "rating": "up" | "down" | "none", "comment": "optional", "session_id": "optional"}
 ```
 A user can only rate their own answers (404 otherwise).
+
+## POST /v1/stop (Update 2)
+
+```json
+{"client_request_id": "the id sent with the question"}
+```
+Stops that question before its next model call (the model call already running finishes). Only the user who asked
+can stop it (404 otherwise). A stop that arrives before the question is remembered for 2 minutes.
+Reply `200 {"ok": true, "stopped": true|false}`. The stopped `/v1/ask` call then returns `route` `STOPPED`; the
+widget has already stopped waiting for it.
+
+## POST /v1/question-deleted (Update 2)
+
+```json
+{"client_request_id": "…", "question": "the stopped question", "session_id": "optional"}
+```
+The user deleted a stopped question from the chat. Only written to the AI's session log. Reply `200 {"ok": true}`.
 
 ## GET /health
 

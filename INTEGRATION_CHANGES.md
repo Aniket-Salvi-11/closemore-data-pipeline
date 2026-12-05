@@ -248,3 +248,65 @@ patch on top of the website-connector changes, nothing of the connector touched)
 12/12, small fixes 8/8; frontend 195/195 tests, type check clean; built widget 1,077 kB (no mock data, no
 local address); browser check of the built widget on two test pages: 26/26 (button, greeting once, sizes,
 answer, still open with the same chat on the next page, close animation, reduce motion, phone).
+
+## Update 2: logs in S3, Ref code, Stop, parallel questions, row detail card (2026-12-05)
+
+Short steps for the main developer: `UPDATE_2_FOR_MAIN_DEVELOPER.md`. Ported from the testing system (commits
+4d1f335 to 02b4aed there). The developer-only Log Viewer is NOT part of the integration.
+
+**New files**
+- `backend/log_uploader.py`: copies the logs to S3 every 20 minutes and when the server stops; keeps a small
+  index of failed questions and feedback. Production defaults are written in the file (none is secret):
+  bucket `dev-closemore`, prefix `copilot-logs/prod/`, 20 minutes, S3 AES-256 encryption. `.env` overrides
+  each one; `LOG_S3_BUCKET=` (empty) switches the upload off. Refuses a prefix inside the documents folder.
+- `frontend/src/components/chat/RowCard.tsx` (+ test), `frontend/src/lib/row-card.ts`: row detail card.
+- `frontend/src/components/chat/RefCode.tsx`: "Ref: xxxxxxxx" with a copy button.
+- `frontend/src/test/use-chat-stop.test.tsx`: Stop and delete tests.
+- `UPDATE_2_FOR_MAIN_DEVELOPER.md`.
+
+**Changed files**
+- `backend/server.py`:
+  - Ref code: `error_ref` in the answer when a question failed.
+  - Parallel questions: up to `MAX_PARALLEL_QUESTIONS` (default 4) questions at once, replacing the
+    one-at-a-time lock. More wait in a queue (logged as `queue`).
+  - Stop: `client_request_id` in `/ask`, new `POST /stop` and `/v1/stop` (checked before every model
+    call; only the asker can stop), and `POST /question-deleted` and `/v1/question-deleted` (session log only).
+  - BOTH: the CRM and document parts run at the same time (`PARALLEL_BOTH`, default on).
+  - Database fix: each read-only transaction ends right after its query. Before, a slow model call kept it
+    open, and `copilot_app`'s 60 s idle limit closed the connection.
+  - `ask()` and every `# RBAC` / `# SOURCES` line are unchanged; the freeze tests pass.
+- `backend/session_logger.py`: listener hook (used by the index).
+- `backend/test_server.py`, `test_stubs.py` (tests never upload), `test_contract.py` (new fields and routes
+  added to the frozen lists).
+- `backend/copilot_selftest.py`:
+  - New settings checks: log upload on/off and where, parallel settings, log folder outside the
+    documents folder.
+  - Opt-in `--log-write-test`: one tiny file in `<prefix>selftest/`.
+  - Proxy check that `/stop` and `/question-deleted` exist.
+- Frontend:
+  - `hooks/use-chat.ts`: Stop, delete stopped question, Ref. The server keeps the history; a stopped
+    question is never saved to it.
+  - `lib/api-service.ts`: `askQuestion(question, sessionId, {signal, clientRequestId})`, `stopQuestion`,
+    `logDeletedQuestion`, all through `{apiBase}` with the login cookie.
+  - `components/copilot/CopilotPanel.tsx`: wiring. Row cards open on the right in wide and full screen,
+    and from the bottom in the small panel and on phones.
+  - `ResultTable.tsx`: row click, plus Shadow DOM-safe keyboard handling (`pageRoot`).
+  - Also changed: `ChatComposer.tsx`, `ChatMessage.tsx`, `AnswerActions.tsx`, `IconAction.tsx`,
+    `JumpToLatest.tsx`, `FullscreenButton.tsx`, `ui/tooltip.tsx` (grey tooltips), and `styles.css` (card
+    animations, off under reduce motion).
+- Docs: `docs/API_CONTRACT.md` (new fields and endpoints), `docs/WEBSITE_FRONTEND_GUIDE.md` (4 proxy
+  routes, parallel answers), `CLAUDE_CODE_SETUP_TASK.md` (Update 2 path; the `/ask` example now forwards
+  the whole body), `.env.example` (new optional settings, commented out).
+
+**Not changed:** `backend/website_connector.py`, `db/`, `requirements.txt`, the access rules.
+
+**Website side (main developer):** 2 new proxy routes; `/ask` must forward the whole body (`client_request_id`);
+rebuild the widget; AWS `s3:PutObject` on `dev-closemore/copilot-logs/*` for the AI's key. The 40-day
+(`copilot-logs/`) and 90-day (`copilot-access/`) delete rules are already on `dev-closemore`.
+
+**Checked:**
+- Backend: server 164/164; contract 5/6 (the 6th, the jwt-mode test, needs `PyJWT`, which is in
+  `requirements.txt` but not in the machine's test environment); guardrails 81/81; phase4 12/12.
+- Frontend: 219/219 tests, type check clean, widget build 1,096 kB with no demo data.
+- Self-test: the new checks were run against the testing log folder.
+- Not yet tried in a browser on the website: Stop, delete and the row card inside the website's Shadow DOM.

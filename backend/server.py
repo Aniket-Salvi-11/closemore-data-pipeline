@@ -3275,6 +3275,8 @@ def _handle_question(req, question):
     )
 
 
-# Versioned paths for the website integration. Same functions, same response; /ask and /feedback keep working.
+# Versioned paths for the website integration. Same functions, same response; the paths without /v1 keep working.
 app.add_api_route("/v1/ask", ask, methods=["POST"], response_model=AskResponse)
 app.add_api_route("/v1/feedback", feedback, methods=["POST"])
+app.add_api_route("/v1/stop", stop, methods=["POST"])
+app.add_api_route("/v1/question-deleted", question_deleted, methods=["POST"])

@@ -20,12 +20,14 @@ client = TestClient(server.app, raise_server_exceptions=False)
 KEY = "k" * 40
 
 # ---- frozen lists (add only) -------------------------------------------------------------------------
-ASK_REQUEST_FIELDS = {"question", "history", "session_id"}
+ASK_REQUEST_FIELDS = {"question", "history", "session_id", "client_request_id"}
 ASK_RESPONSE_FIELDS = {"question", "route", "answer", "sql", "sql_error", "table", "chart", "scope", "sources",
-                       "choices", "tables", "request_id", "elapsed_ms", "people", "people_more", "choice_prompt"}
+                       "choices", "tables", "request_id", "elapsed_ms", "people", "people_more", "choice_prompt",
+                       "error_ref"}
 ASK_REQUIRED = {"question", "route", "answer"}
 ROUTES = {("POST", "/ask"), ("POST", "/v1/ask"), ("POST", "/feedback"), ("POST", "/v1/feedback"),
-          ("GET", "/health"), ("POST", "/internal/index"), ("POST", "/internal/remove")}
+          ("GET", "/health"), ("POST", "/internal/index"), ("POST", "/internal/remove"),
+          ("POST", "/stop"), ("POST", "/v1/stop"), ("POST", "/question-deleted"), ("POST", "/v1/question-deleted")}
 CONNECTOR_FUNCTIONS = {"get_website_user": ["request"]}
 INDEX_FIELDS = {"doc_id", "owner_user_id", "filename", "region", "s3_key"}
 REMOVE_FIELDS = {"doc_id", "requested_by_user_id"}

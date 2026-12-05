@@ -2,6 +2,7 @@
 copilot_selftest.py -- checks the whole Cleo / AI Copilot setup, layer by layer, and says WHY a check failed.
 
 Read only: it changes nothing (no database writes, no uploads, no indexing). It never prints secret values.
+The one exception is opt-in: --log-write-test writes one tiny text file into the log folder in S3.
 
 =====================================================================================================================
 INSTRUCTIONS FOR CLAUDE CODE  (the developer only hands you this file; do all steps yourself)
@@ -65,6 +66,8 @@ Options
     --cookie TEXT     a logged-in session cookie for --site, e.g. "connect.sid=..." (from browser DevTools)
     --api-base PATH   the widget's data-api-base (default /api/copilot)
     --s3-key KEY      an existing PDF key under WEBSITE_DOCS_PREFIX, to test reading it
+    --log-write-test  also check that the AI may write its logs to S3 (writes <LOG_S3_PREFIX>selftest/<host>.txt,
+                      a few bytes, deleted automatically with the other logs after 40 days)
     --quick           skip the slow checks (real question to the AI, model generation)
 
 At the end it prints a summary and writes selftest_report.txt (no secrets) to send to the AI team.
@@ -74,6 +77,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import socket
 import sys
 import time
 
@@ -119,6 +123,13 @@ def short(e, n=160):
 
 # ------------------------------------------------------------------------------------------------ 1. settings
 
+def log_settings():
+    """(bucket, prefix) the log upload uses: same defaults as log_uploader.py. An EMPTY LOG_S3_BUCKET in .env = off."""
+    bucket = os.environ.get("LOG_S3_BUCKET", "dev-closemore").strip()
+    prefix = os.environ.get("LOG_S3_PREFIX", "copilot-logs/prod/").strip().lstrip("/")
+    return bucket, (prefix if prefix.endswith("/") else prefix + "/")
+
+
 def check_settings():
     section("1. Settings (.env)")
     required = ["COPILOT_DB_HOST", "COPILOT_DB_NAME", "COPILOT_DB_USER", "COPILOT_DB_PASSWORD", "COPILOT_RBAC_SECRET",
@@ -159,6 +170,23 @@ def check_settings():
     prefix = env("WEBSITE_DOCS_PREFIX")
     if prefix and not prefix.endswith("/"):
         record("settings", "WEBSITE_DOCS_PREFIX ends with /", WARN, f"is '{prefix}'", f"use '{prefix}/'")
+
+    # Logs and speed. The defaults are written in log_uploader.py / server.py; a line in .env overrides them.
+    bucket, log_prefix = log_settings()
+    if bucket:
+        record("settings", "log upload to S3 is ON", PASS, f"s3://{bucket}/{log_prefix} every "
+               f"{env('LOG_UPLOAD_MINUTES', '20')} min")
+        for name, default in (("DOCS_PREFIX", "rbac-demo/"), ("WEBSITE_DOCS_PREFIX", "")):
+            docs = env(name, default).lstrip("/")
+            if docs and log_prefix.startswith(docs):
+                record("settings", "log folder is outside the documents folder", FAIL,
+                       f"LOG_S3_PREFIX '{log_prefix}' is inside {name} '{docs}' (the upload switches itself off)",
+                       "set LOG_S3_PREFIX=copilot-logs/prod/ (or remove the line to use that default)")
+    else:
+        record("settings", "log upload to S3 is ON", WARN, "LOG_S3_BUCKET is set empty in .env: logs stay on this "
+               "machine only", "fine on a developer laptop; on the dev/live server remove the LOG_S3_BUCKET line")
+    record("settings", "questions answered at the same time", PASS,
+           f"MAX_PARALLEL_QUESTIONS={env('MAX_PARALLEL_QUESTIONS', '4')}, PARALLEL_BOTH={env('PARALLEL_BOTH', '1')}")
 
     for name in ("COPILOT_DB_HOST", "POSTGRES_HOST"):
         if env(name) in ("localhost", "127.0.0.1") and os.path.exists("/.dockerenv"):
@@ -349,7 +377,7 @@ def check_models(quick):
 
 # ------------------------------------------------------------------------------------------------ 5. AWS
 
-def check_aws(s3_key):
+def check_aws(s3_key, log_write_test=False):
     section("5. AWS (documents)")
     try:
         import boto3
@@ -367,6 +395,24 @@ def check_aws(s3_key):
     except Exception as e:  # noqa: BLE001
         record("aws", "AWS credentials valid", FAIL, short(e), "wrong or deactivated AWS key")
         return
+
+    log_bucket, log_prefix = log_settings()
+    if not log_bucket:
+        record("aws", "AI may write logs to S3", SKIP, "log upload is off (LOG_S3_BUCKET is empty)")
+    elif not log_write_test:
+        record("aws", "AI may write logs to S3", SKIP, "run again with --log-write-test to check it")
+    else:
+        key = f"{log_prefix}selftest/{socket.gethostname() or 'server'}.txt"
+        try:
+            boto3.client("s3", region_name=region).put_object(
+                Bucket=log_bucket, Key=key, Body=f"Cleo self-test {time.strftime('%Y-%m-%d %H:%M:%S')}\n".encode(),
+                ContentType="text/plain", ServerSideEncryption="AES256")
+            record("aws", "AI may write logs to S3", PASS, f"s3://{log_bucket}/{key}")
+        except ClientError as e:
+            code = e.response.get("Error", {}).get("Code", "")
+            record("aws", "AI may write logs to S3", FAIL, code,
+                   f"give the AI's AWS key s3:PutObject on arn:aws:s3:::{log_bucket}/copilot-logs/* "
+                   "(INTEGRATION_CHANGES.md, Update 2)")
 
     bucket, prefix = env("WEBSITE_DOCS_BUCKET"), env("WEBSITE_DOCS_PREFIX")
     s3 = boto3.client("s3", region_name=region)
@@ -476,6 +522,15 @@ def check_proxy(site, cookie, api_base, quick):
     except Exception as e:  # noqa: BLE001
         record("proxy", "not logged in -> 401", FAIL, short(e), "the website is not reachable from here")
         return
+    for path in ("/stop", "/question-deleted"):     # Update 2: the Stop button and deleting a stopped question
+        try:
+            r = requests.post(url + path, json={"client_request_id": "selftest-proxy-0000"}, timeout=30)
+            record("proxy", f"route {path} exists (not logged in -> 401)", PASS if r.status_code == 401 else FAIL,
+                   f"got {r.status_code}",
+                   f"404: add the route POST <api-base>{path}, forwarded exactly like /ask "
+                   "(INTEGRATION_CHANGES.md, Update 2)")
+        except Exception as e:  # noqa: BLE001
+            record("proxy", f"route {path} exists", FAIL, short(e))
     if not cookie:
         record("proxy", "logged-in question", SKIP, "no --cookie given")
         return
@@ -560,6 +615,7 @@ def main():
     ap.add_argument("--api-base", default="/api/copilot")
     ap.add_argument("--s3-key", default="")
     ap.add_argument("--quick", action="store_true")
+    ap.add_argument("--log-write-test", action="store_true")
     ap.add_argument("--list-users", action="store_true")
     a = ap.parse_args()
 
@@ -583,7 +639,7 @@ def main():
     user = safe("database", check_database, a.user.strip())
     safe("schema", check_schema)
     safe("models", check_models, a.quick)
-    safe("aws", check_aws, a.s3_key.strip())
+    safe("aws", check_aws, a.s3_key.strip(), a.log_write_test)
     safe("ai", check_ai_service, a.ai.rstrip("/"), user, a.quick)
     if a.site:
         safe("proxy", check_proxy, a.site, a.cookie, a.api_base, a.quick)
