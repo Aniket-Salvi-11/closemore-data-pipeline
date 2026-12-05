@@ -139,7 +139,17 @@ HTTP 200 and `route: "ERROR"`. Only permission problems are HTTP errors (401/403
 
 | File | What it does |
 |---|---|
-| `server.py` | the FastAPI app and the whole question pipeline (section 2); endpoints `/ask`, `/v1/ask`, `/feedback`, `/v1/feedback`, `/health`; loads the embedding model and the S3 Vectors client |
+| `server.py` | the FastAPI app, the routes (`/ask`, `/v1/ask`, `/feedback`, `/v1/feedback`, `/stop`, `/health` ...) and the question pipeline (section 2); everything the RBAC freeze covers and every per-user data read (`run_sql_agent`, `_try_template`, `run_rag_retrieval` ...) |
+| `config.py` | all settings with their defaults (a line in `.env` overrides); `override()` for tests |
+| `resources.py` | loaded once at start-up: the embedding model, the allowed SQL schema, the S3 Vectors client |
+| `llm_client.py` | calls to the two model servers (timeouts, errors) and the Stop button |
+| `turn_state.py` | what one request remembers while it is answered (names, choices, people) |
+| `dialog.py` | small talk, Cleo's fixed replies, the understanding call, the safety re-check |
+| `people.py` | names and the "which one?" choices (labels, letters, the person column) |
+| `sql_steps.py` | the SQL prompts, EXPLAIN and execute |
+| `rag_answer.py` | answers from documents, spelling help, the judge |
+| `answers.py` | the text above a table, rewriting follow-up questions |
+| `api_models.py` | request bodies of the API |
 | `website_connector.py` | **the website's file.** `get_website_user()` (service key + user id header, or JWT) and the endpoints `/internal/index` and `/internal/remove` |
 | `copilot_rbac.py` | who is asking and what they may see: user loading, signed identity, read-only per-user connections, SQL guard, scope labels, audit log, `GET /me` (and `/demo/users`, off in production). **Do not change.** |
 | `copilot_docs.py` | documents: index from the website's S3, remove, and the region-filtered vector search; the AI app's own `/documents` endpoints (off in production) |

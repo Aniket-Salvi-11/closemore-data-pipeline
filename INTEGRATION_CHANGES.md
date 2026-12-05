@@ -372,3 +372,21 @@ NOT part of the integration: the website gets the API only.
 - `test_contract.py` 5/6: the jwt test needs PyJWT, which is not installed on this machine (environment only).
 - Not tested here: real S3 / S3 Vectors in the integration. The same code passed the testing system's live test
   against real AWS, 78/78, including the clean-up after a deal is deleted.
+
+## Code reorganisation (2026-12-05, branch `integration-refactor-split`)
+
+No behaviour change, no new settings, no database change. Nothing for the website to do.
+
+- `backend/server.py` (3,300 lines) split into `config.py`, `resources.py`, `llm_client.py`, `turn_state.py`,
+  `dialog.py`, `people.py`, `sql_steps.py`, `rag_answer.py`, `answers.py`, `api_models.py`. The code moved
+  unchanged; `server.py` (about 1,630 lines) keeps the routes, the pipeline, everything the RBAC freeze covers and
+  every per-user data read. `server.py` still imports every moved name, so `server.X` keeps working.
+- The Dockerfile copies the whole `backend/` folder, so the new files are in the image without a change.
+- `test_server.py`: `patch()` sets a name in every split file (`config.override`); the "every data read goes
+  through RBAC" checks now read all split files. The RBAC freeze baselines are unchanged.
+- `archive/backend/Archive deploy/process_s3_bucket.py` renamed to `archive/backend/process_s3_bucket_deploy.py`.
+- `CONTRACTS.md`, `CHANGELOG.md` and `context/<area>/CONTEXT.md`: notes for working on one area at a time.
+
+**Tests:** `test_server.py` 164/164, `test_guardrails.py` 81, `test_phase4_parts.py` 12, `test_contract.py` 5/6
+(PyJWT missing on this machine only), `test_deal_documents_api.py` 41/41, `db/test_prod_migration.py` 139/139.
+The same tests passed after each of the 9 steps.

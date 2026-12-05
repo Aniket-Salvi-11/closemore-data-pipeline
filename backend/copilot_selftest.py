@@ -180,7 +180,7 @@ def check_settings():
     if prefix and not prefix.endswith("/"):
         record("settings", "WEBSITE_DOCS_PREFIX ends with /", WARN, f"is '{prefix}'", f"use '{prefix}/'")
 
-    # Logs and speed. The defaults are written in log_uploader.py / server.py; a line in .env overrides them.
+    # Logs and speed. The defaults are written in log_uploader.py / config.py; a line in .env overrides them.
     bucket, log_prefix = log_settings()
     if bucket:
         record("settings", "log upload to S3 is ON", PASS, f"s3://{bucket}/{log_prefix} every "
