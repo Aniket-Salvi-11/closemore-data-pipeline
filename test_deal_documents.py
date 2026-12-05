@@ -21,6 +21,7 @@ People (demo data):
 import argparse
 import sys
 import uuid
+from contextlib import contextmanager
 
 try:
     from dotenv import load_dotenv
@@ -75,7 +76,25 @@ def east_deal_of_imran():
     return rows[0][0] if isinstance(rows, list) and rows else None
 
 
+@contextmanager
+def _admin():
+    """The demo database's owner, for creating / deleting a test deal (the CRM side; the app never does this)."""
+    from run_phase3 import admin_connect
+    conn = admin_connect(None)
+    try:
+        with conn.cursor() as cur:
+            cur.execute("select current_database()")
+            if cur.fetchone()[0] != "closemore_demo":
+                raise SystemExit("Refusing: not the demo database.")
+            yield cur
+        conn.commit()
+    finally:
+        conn.close()
+
+
 def cleanup():
+    with _admin() as cur:      # test deals (normally already deleted by the test)
+        cur.execute('delete from deals where "Deal_ID" like %s', (TEST_PREFIX + "%",))
     # Asha (system admin) may delete every test row; rows only, no files were stored in Part 1.
     rows = as_user(ASHA, 'select "Doc_ID" from copilot_documents where "Doc_ID" like %s', (TEST_PREFIX + "%",))
     for (doc_id,) in rows if isinstance(rows, list) else []:
@@ -140,6 +159,30 @@ def part1_rules():
     record("Rahul (team, not uploader) cannot delete Priya's document", delete(RAHUL, locked) == "InsufficientPrivilege")
     record("Neha cannot delete what she cannot see -> not found", delete(NEHA, locked) == "NoDataFound")
     record("Priya deletes her own document", isinstance(delete(PRIYA, locked), list))
+
+    print("\nA DEAL IS DELETED")
+    temp_deal = TEST_PREFIX + "deal-" + uuid.uuid4().hex[:8]
+    with _admin() as cur:      # a copy of ZARA (same owner, team and region), deleted again below
+        cur.execute("set session_replication_role = replica")
+        cur.execute('create temp table _d as select * from deals where "Deal_ID" = %s', (ZARA,))
+        cur.execute('update _d set "Deal_ID" = %s, "Deal_Name" = %s', (temp_deal, temp_deal))
+        cur.execute("insert into deals select * from _d")
+    kept = create(PRIYA, ZARA)
+    gone_locked, gone_open = create(PRIYA, temp_deal), create(PRIYA, temp_deal, locked=False)
+    record("documents on the deal that will be deleted", all(str(d).startswith(TEST_PREFIX)
+                                                            for d in (kept, gone_locked, gone_open)))
+    with _admin() as cur:
+        cur.execute('delete from deals where "Deal_ID" = %s', (temp_deal,))
+    for uid in (PRIYA, NEHA, ASHA):
+        record(f"{NAMES[uid]:6} no longer sees either document (locked or not)",
+               not sees(uid, gone_locked) and not sees(uid, gone_open))
+    listed = as_user(ASHA, "select doc_id from rbac.deal_docs_orphaned(100)")
+    listed = {r[0] for r in listed} if isinstance(listed, list) else set()
+    record("clean-up lists them, not documents of existing deals",
+           {gone_locked, gone_open} <= listed and kept not in listed, str(listed))
+    purge = lambda d: as_user(ASHA, "select rbac.doc_purge_orphan(%s)", (d,), write=True)
+    record("clean-up refuses a document whose deal exists", purge(kept) == [(False,)])
+    record("clean-up removes them", purge(gone_locked) == [(True,)] and purge(gone_open) == [(True,)])
 
     print("\nGENERAL DOCUMENTS ARE UNCHANGED")
     rows = as_user(PRIYA, 'select count(*) from copilot_documents where "Deal_ID" is null')

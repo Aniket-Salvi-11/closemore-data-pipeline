@@ -126,6 +126,39 @@ def run(record, wait_seconds=300):
         record("Kenji (Japan) gets neither", not ({a, b} & set(got)), str(got[:3]))
         docs.set_focus(lambda: [])
 
+        print("\nA DEAL IS DELETED (clean-up with real S3)")
+        from test_deal_documents import _admin
+        temp_deal = TEST_PREFIX + "deal-live"
+        with _admin() as cur:
+            cur.execute("set session_replication_role = replica")
+            cur.execute('create temp table _d as select * from deals where "Deal_ID" = %s', (ZARA,))
+            cur.execute('update _d set "Deal_ID" = %s, "Deal_Name" = %s', (temp_deal, temp_deal))
+            cur.execute("insert into deals select * from _d")
+        r = upload(PRIYA, f"{TEST_PREFIX}gone.pdf", pdf_b, deal=temp_deal)
+        g = r.json().get("doc_id") if r.status_code == 201 else None
+        if g:
+            created.append(g)
+            deadline = time.time() + wait_seconds
+            while time.time() < deadline and client.get(f"/documents/{g}", headers=H(ASHA)).json().get("status") == "processing":
+                time.sleep(2)
+            gkey = f"{docs.DOCS_PREFIX}deals/{temp_deal}/{g}.pdf"
+            with _admin() as cur:
+                cur.execute('delete from deals where "Deal_ID" = %s', (temp_deal,))
+            record("after the deal is deleted, Priya cannot open the document -> 404",
+                   client.get(f"/documents/{g}/view", headers=H(PRIYA)).status_code == 404)
+            record("the clean-up removes it", docs.cleanup_deleted_deals() >= 1)
+            try:
+                docs._s3().head_object(Bucket=docs.DOCS_BUCKET, Key=gkey)
+                record("... the PDF is gone from S3", False, gkey)
+            except Exception:  # noqa: BLE001
+                record("... the PDF is gone from S3", True)
+            left = docs._s3v().get_vectors(vectorBucketName=docs.VECTOR_BUCKET, indexName=docs.DOCS_INDEX,
+                                           keys=[f"{g}#0"], returnMetadata=False, returnData=False)
+            record("... and its search vectors", not left.get("vectors"))
+            created.remove(g)
+        else:
+            record("upload to the deal that will be deleted", False, r.text[:200])
+
         print("\nAPI: DELETE")
         record("Rahul cannot delete Priya's contract -> 403",
                client.delete(f"/documents/{a}", headers=H(RAHUL)).status_code == 403)

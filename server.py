@@ -2747,6 +2747,7 @@ def _run_pipeline(question, is_retry, route=None, pinned=(), parts=None):
 app = FastAPI(title="CloseMore AI Copilot")
 app.include_router(rbac.router)          # RBAC: GET /me and GET /demo/users
 app.include_router(docs.router)          # RBAC: POST/GET/DELETE /documents
+docs.start_cleanup()                     # documents of deleted deals: removed every DEAL_CLEANUP_MINUTES
 
 app.add_middleware(
     CORSMiddleware,

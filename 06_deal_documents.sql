@@ -11,22 +11,15 @@
 -- Who may upload to a deal ....... anyone who can see the deal; the document's region is the deal's region.
 -- Who may lock / unlock ........... the uploader, the deal owner, a region admin who can see the deal, an admin.
 -- Who may delete ................. unchanged: the uploader or a system admin.
--- When a deal is deleted, its document rows go with it (on delete cascade). Their files and search vectors are
--- then unreachable (search re-checks every hit against this table) and can be cleaned up later.
+-- When a deal is deleted, its documents are hidden from everyone at once (rbac.can_see_doc) and the server removes
+-- them (search data, PDF, row) within DEAL_CLEANUP_MINUTES (rbac.deal_docs_orphaned / doc_purge_orphan).
+-- No foreign key to deals (same as production: the CRM's deals table gets no new trigger).
 -- Nothing here changes rbac.can_see_deal, rbac.can_see_document or any CRM table.
 
 alter table public.copilot_documents add column if not exists "Deal_ID" text;
 alter table public.copilot_documents add column if not exists "Locked" boolean not null default true;
 
-do $$
-begin
-  if not exists (select 1 from pg_constraint where conname = 'copilot_documents_deal_fk') then
-    alter table public.copilot_documents
-      add constraint copilot_documents_deal_fk foreign key ("Deal_ID")
-      references public.deals ("Deal_ID") on delete cascade;
-  end if;
-end
-$$;
+alter table public.copilot_documents drop constraint if exists copilot_documents_deal_fk;
 create index if not exists copilot_documents_deal_idx on public.copilot_documents ("Deal_ID");
 
 -- Who sees one document row.
@@ -34,6 +27,8 @@ create or replace function rbac.can_see_doc(p_region text, p_org uuid, p_deal_id
 returns boolean
 language sql stable security definer set search_path = public, pg_temp as $$
   select case
+    when p_deal_id is not null and not exists (select 1 from public.deals d where d."Deal_ID" = p_deal_id)
+      then false                                     -- the deal was deleted: hidden from everyone until cleaned up
     when p_deal_id is not null and coalesce(p_locked, true)
       then rbac.cur_role() is not null and p_org = rbac.cur_org() and rbac.can_see_deal(p_deal_id)
     else rbac.can_see_document(p_region, p_org)
@@ -119,9 +114,31 @@ begin
 end
 $$;
 
+-- Documents of deleted deals. The AI service calls these every few minutes (DEAL_CLEANUP_MINUTES): it deletes the
+-- search data and the PDF, then the row. They only ever touch deal documents whose deal no longer exists.
+create or replace function rbac.deal_docs_orphaned(p_limit integer)
+returns table (doc_id text, s3_key text, chunk_count integer)
+language sql stable security definer set search_path = public, pg_temp as $$
+  select c."Doc_ID", c."S3_Key", c."Chunk_Count" from public.copilot_documents c
+   where c."Deal_ID" is not null
+     and not exists (select 1 from public.deals d where d."Deal_ID" = c."Deal_ID")
+   order by c."Uploaded_At"
+   limit greatest(coalesce(p_limit, 200), 1)
+$$;
+
+create or replace function rbac.doc_purge_orphan(p_doc_id text) returns boolean
+language plpgsql security definer set search_path = public, pg_temp as $$
+begin
+  delete from public.copilot_documents c
+   where c."Doc_ID" = p_doc_id and c."Deal_ID" is not null
+     and not exists (select 1 from public.deals d where d."Deal_ID" = c."Deal_ID");
+  return found;
+end
+$$;
+
 revoke execute on function rbac.can_see_doc(text, uuid, text, boolean),
   rbac.doc_create_for_deal(text, text, text, bigint, text, boolean), rbac.can_lock_doc(text),
-  rbac.doc_set_lock(text, boolean) from public;
+  rbac.doc_set_lock(text, boolean), rbac.deal_docs_orphaned(integer), rbac.doc_purge_orphan(text) from public;
 grant execute on function rbac.can_see_doc(text, uuid, text, boolean),
   rbac.doc_create_for_deal(text, text, text, bigint, text, boolean), rbac.can_lock_doc(text),
-  rbac.doc_set_lock(text, boolean) to copilot_app;
+  rbac.doc_set_lock(text, boolean), rbac.deal_docs_orphaned(integer), rbac.doc_purge_orphan(text) to copilot_app;

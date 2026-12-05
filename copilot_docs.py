@@ -38,6 +38,7 @@ import logging
 import os
 import re
 import tempfile
+import threading
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
@@ -178,6 +179,22 @@ def _delete_vectors(doc_id, count):
             log.exception(f"could not delete vectors of {doc_id}")
 
 
+def _canon_region(region):
+    """The database's spelling of a region (rbac.canon_region_one): ' east ', 'EAST' -> 'East'; 'latam' -> 'LATAM'."""
+    r = (region or "").strip()
+    if not r:
+        return None
+    if r.lower() == "latam":
+        return "LATAM"
+    return re.sub(r"[A-Za-z0-9]+", lambda m: m.group(0)[:1].upper() + m.group(0)[1:], r.lower())
+
+
+def _region_filter(user):
+    """Spellings to match in the vector metadata: the user's own and the database's ('EAST' and 'East'). S3 Vectors
+    compares exactly; who may really see a document is decided afterwards by the database."""
+    return sorted({r.strip() for r in user.regions if r.strip()} | {_canon_region(r) for r in user.regions} - {None})
+
+
 # ---------------------------------------------------------------- background processing
 
 def _process(owner_id, doc_id, filename, region, data, deal_id=None):
@@ -199,7 +216,7 @@ def _process(owner_id, doc_id, filename, region, data, deal_id=None):
             "key": f"{doc_id}#{i}",
             "data": {"float32": [float(x) for x in emb]},
             "metadata": {
-                "doc_id": doc_id, "owner_id": owner_id, "region": region,
+                "doc_id": doc_id, "owner_id": owner_id, "region": _canon_region(region) or region,
                 "source_file": filename, "page": c["page"],
                 "group": (c.get("group") or "")[:500], "text": c["text"][:2000],
                 **({"deal_id": deal_id} if deal_id else {}),
@@ -257,7 +274,7 @@ def _query_visible(user, query_vector, top_k, deal_ids=None):
               topK=min(30, top_k * 2), returnMetadata=True, returnDistance=True)   # extra room: some hits are dropped
     flt = []
     if not user.is_full_view:
-        flt.append({"region": {"$in": list(user.regions)}})
+        flt.append({"region": {"$in": _region_filter(user)}})
     if deal_ids:
         flt.append({"deal_id": {"$in": list(deal_ids)}})
     if flt:
@@ -500,3 +517,59 @@ def set_lock(doc_id: str, body: LockRequest, user: rbac.CurrentUser = Depends(rb
                                                     "can lock or unlock this document.")
     rbac.audit(event="document_lock", user_id=user.user_id, role=user.role, doc_id=doc_id, locked=body.locked)
     return _get_item(user, doc_id)
+
+
+# ---------------------------------------------------------------- documents of deleted deals
+# When a deal is deleted in the CRM, the database hides its documents from everyone at once (rbac.can_see_doc).
+# This removes them for good: search data, the PDF, then the row. At start-up and every DEAL_CLEANUP_MINUTES.
+
+DEAL_CLEANUP_MINUTES = float(os.getenv("DEAL_CLEANUP_MINUTES") or 20)      # 0 = off
+_cleanup = {"thread": None, "stop": threading.Event()}
+
+
+def cleanup_deleted_deals(limit=200):
+    """Removes up to `limit` documents whose deal no longer exists. Returns how many. Never raises."""
+    try:
+        with _tx(rbac.LOOKUP_USER) as cur:
+            cur.execute("select doc_id, s3_key, chunk_count from rbac.deal_docs_orphaned(%s)", (limit,))
+            rows = cur.fetchall()
+    except Exception:  # noqa: BLE001
+        log.exception("could not look for documents of deleted deals")
+        return 0
+    removed = 0
+    for doc_id, s3_key, chunk_count in rows:
+        _delete_vectors(doc_id, chunk_count)       # a document still processing is cleaned up by its worker
+        if s3_key:
+            try:
+                _s3().delete_object(Bucket=DOCS_BUCKET, Key=s3_key)
+            except Exception:  # noqa: BLE001
+                log.exception(f"could not delete s3://{DOCS_BUCKET}/{s3_key}; tried again next time")
+                continue                           # keep the row (still hidden) so the file is not forgotten
+        try:
+            with _tx(rbac.LOOKUP_USER, write=True) as cur:
+                cur.execute("select rbac.doc_purge_orphan(%s)", (doc_id,))
+                if cur.fetchone()[0]:
+                    removed += 1
+                    rbac.audit(event="document_delete", user_id="system", role="system", doc_id=doc_id,
+                               reason="deal deleted")
+        except Exception:  # noqa: BLE001
+            log.exception(f"could not remove the row of {doc_id}")
+    if removed:
+        log.info(f"removed {removed} document(s) of deleted deals")
+    return removed
+
+
+def _cleanup_loop():
+    while True:
+        cleanup_deleted_deals()
+        if _cleanup["stop"].wait(DEAL_CLEANUP_MINUTES * 60):
+            return
+
+
+def start_cleanup():
+    """Starts the background clean-up of documents of deleted deals (no-op when off or already running)."""
+    if DEAL_CLEANUP_MINUTES <= 0 or _cleanup["thread"] is not None:
+        return False
+    _cleanup["thread"] = threading.Thread(target=_cleanup_loop, name="deal-doc-cleanup", daemon=True)
+    _cleanup["thread"].start()
+    return True
