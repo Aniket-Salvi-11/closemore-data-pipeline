@@ -1,5 +1,7 @@
 # Cleo Update 2: what to do (about 30 minutes)
 
+> **Not done yet? Use `UPDATE_2_AND_3_FOR_MAIN_DEVELOPER.md` instead.** It has these steps and Update 3 together.
+
 ## What is new for users
 
 - **Stop button.** While Cleo is answering, the send button turns into Stop. A stopped question gets a small 🗑 to

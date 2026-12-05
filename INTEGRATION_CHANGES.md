@@ -310,3 +310,65 @@ rebuild the widget; AWS `s3:PutObject` on `dev-closemore/copilot-logs/*` for the
 - Frontend: 219/219 tests, type check clean, widget build 1,096 kB with no demo data.
 - Self-test: the new checks were run against the testing log folder.
 - Not yet tried in a browser on the website: Stop, delete and the row card inside the website's Shadow DOM.
+
+## Update 3: deal documents, backend only (2026-12-05)
+
+Short steps for the main developer, together with Update 2: `UPDATE_2_AND_3_FOR_MAIN_DEVELOPER.md`. API reference: `docs/DEAL_DOCUMENTS_API.md`.
+Ported from the testing system (commit 5d05f69 there). The testing system's upload screen in the row card is
+NOT part of the integration: the website gets the API only.
+
+**Rules (database):** `db/prod_migration.sql` section 5 adds `Deal_ID` and `Locked` (default true) to
+`copilot_documents`, plus `rbac.can_see_doc`, `doc_create_for_deal`, `can_lock_doc` and `doc_set_lock`. The
+`copilot_documents` select policy and `rbac.doc_delete` now use the padlock rule.
+- **Deleted deal:** its documents are hidden from everyone at once. `rbac.deal_docs_orphaned` and
+  `rbac.doc_purge_orphan` let the AI remove them.
+- No foreign key to `deals` (the testing system dropped its foreign key too), so the main app's deals table gets
+  no constraint trigger.
+- Production only: a deal without a region takes its owner's region (`rbac.deal_region`), the same as the deal
+  rule.
+
+**New files**
+- `docs/DEAL_DOCUMENTS_API.md`, `UPDATE_2_AND_3_FOR_MAIN_DEVELOPER.md` (replaces the Update 2 steps, which were
+  not applied yet).
+- `backend/test_deal_documents_api.py`: the API with the real database rules on a TEST server. S3, vectors and the
+  model are faked; users come in the production way (service key + user id).
+
+**Changed files**
+- `backend/copilot_docs.py`:
+  - New `deal_router`: `GET /deals/by-name`, `POST`/`GET /deals/{id}/documents`,
+    `DELETE /deals/{id}/documents/{doc_id}`, `GET /documents/{id}/view` (5-minute link, deal documents only),
+    `PATCH /documents/{id}/lock`. Upload, view, lock and delete are audited.
+  - Deal PDFs go to `DEAL_DOCS_BUCKET` / `DEAL_DOCS_PREFIX`, default `dev-closemore` / `copilot-docs/prod/deals/`.
+    These are new names, because `DOCS_BUCKET` / `DOCS_PREFIX` stay empty in the integration.
+  - Clean-up of documents of deleted deals: at start-up and every `DEAL_CLEANUP_MINUTES` (default 20). It
+    deletes the search data, the PDF, then the row, and audits each removal. If S3 fails, the row is kept (still
+    hidden) and the clean-up tries again next time.
+  - Search: when the question names a deal (`set_focus`), that deal's documents come first. Every hit is still
+    re-checked in the database.
+  - Fix: region spelling in search. S3 Vectors compares exactly, so a user whose profile says `EAST` missed
+    documents tagged `East`. The search filter now uses both spellings, and new vectors store the database's
+    spelling. The database check afterwards is unchanged.
+- `backend/server.py`:
+  - includes `deal_router` (and under `/v1`) and starts the clean-up, unless `DEAL_DOCUMENTS=off`;
+  - `_handle_answer` sets the named deals for the document search (`_named_deal_ids`).
+  - `ask()`, `run_rag_retrieval` and every `# RBAC` / `# SOURCES` line are unchanged; the freeze tests pass.
+- `backend/test_stubs.py` (stub `set_focus`, `start_cleanup`, `deal_router`), `db/test_prod_migration.py`
+  (42 new checks).
+- `backend/copilot_selftest.py`:
+  - database: "deal documents rules applied";
+  - opt-in `--deal-docs-write-test` writes, reads and deletes a tiny file in the deal folder;
+  - AI: the deal routes exist.
+- Docs: `docs/API_CONTRACT.md`, `docs/DATABASE_HANDOFF.md`, `docs/SECRETS_HANDOVER.md` (IAM for the deal folder),
+  `CLAUDE_CODE_SETUP_TASK.md` (Update 3 path), `.env.example`.
+
+**Tests**
+- `db/test_prod_migration.py` 139/139 (97 earlier checks + 42 for deal documents), on PostgreSQL 18 with the
+  5 Nov schema.
+- The upgrade path also works: the old migration, then the new one twice, keeps existing documents; rollback is
+  clean.
+- `test_deal_documents_api.py` 41/41, including a deleted deal: hidden at once, then file, vectors and row
+  removed by the clean-up.
+- `test_server.py` 164/164, `test_guardrails.py` 81, `test_phase4_parts.py` 12.
+- `test_contract.py` 5/6: the jwt test needs PyJWT, which is not installed on this machine (environment only).
+- Not tested here: real S3 / S3 Vectors in the integration. The same code passed the testing system's live test
+  against real AWS, 78/78, including the clean-up after a deal is deleted.

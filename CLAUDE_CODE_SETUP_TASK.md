@@ -5,9 +5,19 @@ code AND the Copilot folder you downloaded from GitHub, whatever you named it), 
 
 > Find CLAUDE_CODE_SETUP_TASK.md in this workspace, read it and follow it step by step.
 
-**Already set up before Update 2?** Then do only these, in this order: pull the update, Step 6 (the 2 new routes
-and the `/ask` body rule), Step 5 (restart), Step 7 (rebuild the widget), Step 8, and run the self-test with
-`--log-write-test` and `--site`. The short list for the developer is `UPDATE_2_FOR_MAIN_DEVELOPER.md`.
+**Already set up, but Update 2 and Update 3 not done yet?** Do only these, in this order:
+1. Pull the update.
+2. Run `db/prod_migration.sql` again on the LOCAL copy only (Step 2). The shared database is the developer's step.
+3. Step 6: the 2 new routes (`/stop`, `/question-deleted`) and the `/ask` body rule.
+4. Check that the AI's AWS key has `s3:PutObject` on `arn:aws:s3:::dev-closemore/copilot-logs/*`, and
+   `s3:PutObject`, `s3:GetObject`, `s3:DeleteObject` on `arn:aws:s3:::dev-closemore/copilot-docs/prod/deals/*`.
+   Tell the developer if not; never change IAM yourself.
+5. Step 5 (restart), Step 7 (rebuild the widget), Step 8.
+6. Run the self-test with `--log-write-test --deal-docs-write-test` and `--site`.
+
+Do NOT build a website screen or proxy routes for deal documents unless the developer asks for it
+(`docs/DEAL_DOCUMENTS_API.md`). The short list for the developer is `UPDATE_2_AND_3_FOR_MAIN_DEVELOPER.md`.
+**Update 2 already done?** Do only items 1, 2, 4 (deal folder), 5 (restart only) and 6 (`--deal-docs-write-test`).
 
 ---
 

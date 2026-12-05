@@ -54,8 +54,9 @@ rb.audit = lambda **k: rb.CALLS.append(("audit", k))
 rb.scope_info = lambda u: {"label": "test", "role": u.role, "role_label": u.role, "regions": u.regions, "user_id": u.user_id, "name": u.name}
 rb.visible_sql = lambda u, s: s
 sys.modules["copilot_rbac"] = rb
-dc = types.ModuleType("copilot_docs"); dc.router = APIRouter(); dc.configure = lambda **k: None
+dc = types.ModuleType("copilot_docs"); dc.router = APIRouter(); dc.deal_router = APIRouter(); dc.configure = lambda **k: None
 dc.search = lambda user, vec, k: []
+dc.set_focus = lambda fn: None; dc.start_cleanup = lambda: None             # deal documents first (copilot_docs.set_focus)
 sys.modules["copilot_docs"] = dc
 sys.path.insert(0, HERE)
 import server  # noqa

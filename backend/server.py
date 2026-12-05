@@ -2749,6 +2749,11 @@ app.include_router(rbac.router)          # RBAC: GET /me and GET /demo/users
 if os.getenv("DOCUMENT_UPLOADS", "on").strip().lower() != "off":
     # testing system's own upload screen; the website integration sets DOCUMENT_UPLOADS=off (the website uploads)
     app.include_router(docs.router)          # RBAC: POST/GET/DELETE /documents
+if os.getenv("DEAL_DOCUMENTS", "on").strip().lower() != "off":
+    # deal documents (upload / list / view / padlock / delete), stored by the Copilot; same paths under /v1
+    app.include_router(docs.deal_router)
+    app.include_router(docs.deal_router, prefix="/v1")
+    docs.start_cleanup()                     # documents of deleted deals: removed every DEAL_CLEANUP_MINUTES
 import website_connector                 # website integration: POST /internal/index, /internal/remove (service key)
 app.include_router(website_connector.router)
 
@@ -3055,7 +3060,20 @@ def _unregister_stop(cid):
     _turn_stop.set(None)
 
 
+def _named_deal_ids(question):
+    """Deals the question is about (named in it, or found for it this turn), so their documents are searched first.
+    Only deals this user may see: the lookup runs on the user's own connection (RBAC)."""
+    ids = [e.id for e in (_turn_entities.get() or []) if e.kind == "deal"]
+    try:
+        known, _ambiguous = entity_lookup.scan_question_ex(question, get_lookup_connection, schema_dict, max_entities=5)
+        ids += [e.id for e in known if e.kind == "deal"]
+    except Exception:  # noqa: BLE001
+        log.debug("deal lookup for document search failed", exc_info=True)
+    return list(dict.fromkeys(ids))
+
+
 def _handle_answer(req, question):
+    docs.set_focus(lambda: _named_deal_ids(question))     # DEAL DOCS: searched first when the question names a deal
     try:
         return _handle_question(req, question)
     except HTTPException:

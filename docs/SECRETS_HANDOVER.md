@@ -43,8 +43,10 @@ From the calls the code makes (`backend/copilot_docs.py`, `backend/server.py`), 
 |---|---|---|
 | S3 | `s3:GetObject` | `arn:aws:s3:::<WEBSITE_DOCS_BUCKET>/<WEBSITE_DOCS_PREFIX>*` |
 | S3 Vectors | `s3vectors:QueryVectors`, `s3vectors:GetVectors` (needed by queries that filter or return metadata), `s3vectors:PutVectors`, `s3vectors:DeleteVectors`, `s3vectors:GetIndex` | the vector bucket and its index |
+| S3 (Update 3, deal documents) | `s3:PutObject`, `s3:GetObject`, `s3:DeleteObject` | `arn:aws:s3:::dev-closemore/copilot-docs/prod/deals/*` (or your `DEAL_DOCS_BUCKET` / `DEAL_DOCS_PREFIX`) |
 
-`s3:PutObject` / `s3:DeleteObject` are only used by the AI app's own upload screen, which is off in the integration.
+Apart from deal documents, `s3:PutObject` / `s3:DeleteObject` are only used by the AI app's own upload screen, which
+is off in the integration.
 
 ## Before go-live
 

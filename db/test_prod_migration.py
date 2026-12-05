@@ -8,6 +8,8 @@ Checks:
   * the MAIN APP's view (its own login, its own settings) is identical before, after, and after rollback
   * the main app can still write rows the Copilot rules would not allow (no new triggers)
   * rollback removes everything, and the migration can be applied again
+  * deal documents: upload only to visible deals, the padlock (locked = deal rule, unlocked = region rule),
+    who may lock / delete, documents of a deleted deal, no foreign key on the main app's deals table
 Usage (a TEST server only, never the shared one; roles are server-wide):
   1. createdb closemore_next_test, then load a schema-only dump of closemore_next into it
      (pg_dump --schema-only --no-owner; on PostgreSQL 16 remove the \restrict / transaction_timeout lines)
@@ -293,6 +295,97 @@ for uid, want in (("u-rep-east", True), ("u-sa-east", True), ("u-rep-west", Fals
     conn, cur = copilot(uid)
     check(f"document visible to {uid}: {want}", (doc in ids(cur, 'select "Doc_ID" from copilot_documents')) == want)
     conn.close()
+
+# deal documents (section 5): padlock rules
+def as_user(uid, sql, args=(), write=False):
+    """One statement as that person (copilot_app + signed identity): rows, or the error class name."""
+    conn = psycopg2.connect(**COPILOT); cur = conn.cursor()
+    try:
+        if write:
+            cur.execute("set transaction read write")
+        cur.execute("set local app.current_user_id = %s", (uid,))
+        cur.execute("set local app.current_user_sig = %s",
+                    (hmac.new(SECRET.encode(), uid.encode(), hashlib.sha256).hexdigest(),))
+        cur.execute(sql, args)
+        rows = cur.fetchall() if cur.description else []
+        conn.commit()
+        return rows
+    except psycopg2.Error as e:
+        conn.rollback()
+        return type(e).__name__
+    finally:
+        conn.close()
+
+
+def deal_doc(uid, deal, locked=True):
+    d = "dd-" + uuid.uuid4().hex[:8]
+    r = as_user(uid, "select rbac.doc_create_for_deal(%s, 'x.pdf', %s, 10, 'k', %s)", (d, deal, locked), write=True)
+    return (d, r[0][0]) if isinstance(r, list) else (None, r)
+
+
+def sees_doc(uid, d):
+    r = as_user(uid, 'select 1 from copilot_documents where "Doc_ID" = %s', (d,))
+    return isinstance(r, list) and len(r) == 1
+
+
+lock = lambda uid, d, v: as_user(uid, "select rbac.doc_set_lock(%s, %s)", (d, v), write=True)
+d1_doc, region = deal_doc("u-rep-east", "d1")
+check("deal owner uploads to the deal; region comes from the deal", region == "East", region)
+check("team member outside the deal's region cannot upload (cannot see the deal)",
+      deal_doc("u-rep-west", "d1")[1] == "NoDataFound")
+check("other company cannot upload", deal_doc("u-b-sys", "d1")[1] == "NoDataFound")
+check("deal without region: region is the owner's", deal_doc("u-rep-east", "d4")[1] == "East")
+check("new deal documents are locked by default",
+      as_user("u-sys", 'select "Locked" from copilot_documents where "Doc_ID" = %s', (d1_doc,)) == [(True,)])
+for uid, want in (("u-rep-east", True), ("u-sa-east", True), ("u-sys", True), ("u-adm", True), ("u-exec", True),
+                  ("u-exec-west", False), ("u-rep-west", False), ("u-rep-noreg", False), ("u-b-sys", False)):
+    check(f"locked deal document visible to {uid}: {want}", sees_doc(uid, d1_doc) == want)
+
+d6_doc, _ = deal_doc("u-sa-east", "d6")          # East deal; u-rep-east is in East but not on it
+check("same-region rep not on the deal does not see a locked document", not sees_doc("u-rep-east", d6_doc))
+check("uploader unlocks it", isinstance(lock("u-sa-east", d6_doc, False), list))
+check("... now the same-region rep sees the file", sees_doc("u-rep-east", d6_doc))
+check("... but not the deal", as_user("u-rep-east", '''select dl."Deal_Name" from copilot_documents c
+      left join deals dl on dl."Deal_ID" = c."Deal_ID" where c."Doc_ID" = %s''', (d6_doc,)) == [(None,)])
+check("... and not in another region", not sees_doc("u-rep-west", d6_doc))
+check("a rep who only sees the file cannot lock it", lock("u-rep-east", d6_doc, True) == "InsufficientPrivilege")
+check("an executive who sees the deal may lock it", isinstance(lock("u-exec", d6_doc, True), list))
+check("... then the rep no longer sees it", not sees_doc("u-rep-east", d6_doc))
+check("a general document has no padlock", lock("u-sys", doc, True) == "InvalidParameterValue")
+check("deleting: a sales admin who is not the uploader is refused",
+      as_user("u-sa-east", "select * from rbac.doc_delete(%s)", (d1_doc,), write=True) == "InsufficientPrivilege")
+check("deleting: the uploader may", isinstance(as_user("u-rep-east", "select * from rbac.doc_delete(%s)",
+                                                       (d1_doc,), write=True), list))
+
+with psycopg2.connect(**SUPER) as c, c.cursor() as cur:   # a document whose deal was deleted in the main app
+    cur.execute('''insert into copilot_documents ("Doc_ID","Filename","Region","Owner_ID","Organization_ID","Deal_ID")
+                   values ('dd-orphan', 'o.pdf', 'East', 'u-rep-east', %s, 'deleted-deal')''', (A,))
+    cur.execute('''insert into copilot_documents ("Doc_ID","Filename","Region","Owner_ID","Organization_ID","Deal_ID","Locked")
+                   values ('dd-orphan-open', 'p.pdf', 'East', 'u-rep-east', %s, 'deleted-deal', false)''', (A,))
+for d in ("dd-orphan", "dd-orphan-open"):
+    for uid in ("u-sys", "u-adm", "u-rep-east", "u-sa-east"):
+        check(f"document of a deleted deal ({d}) hidden from {uid}", not sees_doc(uid, d))
+d6_keep, _ = deal_doc("u-sa-east", "d6")
+listed = as_user("u-sys", "select doc_id from rbac.deal_docs_orphaned(50)")
+check("clean-up lists exactly the documents of deleted deals",
+      isinstance(listed, list) and {r[0] for r in listed} >= {"dd-orphan", "dd-orphan-open"}
+      and d6_keep not in {r[0] for r in listed} and doc not in {r[0] for r in listed}, listed)
+check("clean-up refuses a document whose deal exists",
+      as_user("u-sys", "select rbac.doc_purge_orphan(%s)", (d6_keep,), write=True) == [(False,)])
+check("clean-up refuses a general document",
+      as_user("u-sys", "select rbac.doc_purge_orphan(%s)", (doc,), write=True) == [(False,)])
+for d in ("dd-orphan", "dd-orphan-open"):
+    check(f"clean-up removes {d}", as_user("u-sys", "select rbac.doc_purge_orphan(%s)", (d,), write=True) == [(True,)])
+with psycopg2.connect(**SUPER) as c, c.cursor() as cur:
+    cur.execute('''select count(*) from copilot_documents where "Doc_ID" in ('dd-orphan', 'dd-orphan-open')''')
+    check("... the rows are gone", cur.fetchone()[0] == 0)
+    cur.execute('select count(*) from copilot_documents where "Doc_ID" = %s', (d6_keep,))
+    check("... other deal documents are kept", cur.fetchone()[0] == 1)
+with psycopg2.connect(**SUPER) as c, c.cursor() as cur:
+    cur.execute("""select count(*) from pg_constraint where conrelid = 'public.copilot_documents'::regclass
+                    and confrelid = 'public.deals'::regclass""")
+    check("no foreign key to deals (the main app's deals table gets no new trigger)", cur.fetchone()[0] == 0)
+    check("general documents keep working (Locked default does not affect them)", sees_doc("u-rep-east", doc))
 
 # the main app is not limited by the Copilot's rules (no new triggers)
 with psycopg2.connect(**APP) as c, c.cursor() as cur:

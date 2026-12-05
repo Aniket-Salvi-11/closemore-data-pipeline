@@ -68,6 +68,8 @@ Options
     --s3-key KEY      an existing PDF key under WEBSITE_DOCS_PREFIX, to test reading it
     --log-write-test  also check that the AI may write its logs to S3 (writes <LOG_S3_PREFIX>selftest/<host>.txt,
                       a few bytes, deleted automatically with the other logs after 40 days)
+    --deal-docs-write-test  also check that the AI may store deal documents (writes, reads and deletes again
+                      <DEAL_DOCS_PREFIX>selftest/<host>.txt, a few bytes)
     --quick           skip the slow checks (real question to the AI, model generation)
 
 At the end it prints a summary and writes selftest_report.txt (no secrets) to send to the AI team.
@@ -127,6 +129,13 @@ def log_settings():
     """(bucket, prefix) the log upload uses: same defaults as log_uploader.py. An EMPTY LOG_S3_BUCKET in .env = off."""
     bucket = os.environ.get("LOG_S3_BUCKET", "dev-closemore").strip()
     prefix = os.environ.get("LOG_S3_PREFIX", "copilot-logs/prod/").strip().lstrip("/")
+    return bucket, (prefix if prefix.endswith("/") else prefix + "/")
+
+
+def deal_docs_settings():
+    """(bucket, prefix) for deal documents: same defaults as copilot_docs.py (an empty value = the default)."""
+    bucket = os.environ.get("DEAL_DOCS_BUCKET", "").strip() or "dev-closemore"
+    prefix = (os.environ.get("DEAL_DOCS_PREFIX", "").strip() or "copilot-docs/prod/deals/").lstrip("/")
     return bucket, (prefix if prefix.endswith("/") else prefix + "/")
 
 
@@ -260,6 +269,18 @@ def check_database(test_user):
     except Exception as e:  # noqa: BLE001
         record("database", "migration applied", FAIL, short(e), "run db/prod_migration.sql on this database")
 
+    try:   # Update 3: deal documents (db/prod_migration.sql section 5)
+        cur.execute("""select exists (select 1 from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+                                       where n.nspname = 'rbac' and p.proname = 'doc_create_for_deal'),
+                              coalesce((select pg_get_expr(polqual, polrelid) like '%can_see_doc(%' from pg_policy
+                                         where polname = 'copilot_documents_select'), false)""")
+        fn, pol = cur.fetchone()
+        record("database", "deal documents rules applied (Update 3)", PASS if fn and pol else FAIL,
+               "" if fn and pol else f"functions={fn} padlock policy={pol}",
+               "run db/prod_migration.sql again (UPDATE_2_AND_3_FOR_MAIN_DEVELOPER.md, step 2)")
+    except Exception as e:  # noqa: BLE001
+        record("database", "deal documents rules applied (Update 3)", WARN, short(e))
+
     try:
         cur.execute("select count(*) from deals")
         n = cur.fetchone()[0]
@@ -377,7 +398,7 @@ def check_models(quick):
 
 # ------------------------------------------------------------------------------------------------ 5. AWS
 
-def check_aws(s3_key, log_write_test=False):
+def check_aws(s3_key, log_write_test=False, deal_docs_write_test=False):
     section("5. AWS (documents)")
     try:
         import boto3
@@ -413,6 +434,27 @@ def check_aws(s3_key, log_write_test=False):
             record("aws", "AI may write logs to S3", FAIL, code,
                    f"give the AI's AWS key s3:PutObject on arn:aws:s3:::{log_bucket}/copilot-logs/* "
                    "(INTEGRATION_CHANGES.md, Update 2)")
+
+    deal_bucket, deal_prefix = deal_docs_settings()
+    if env("DEAL_DOCUMENTS").lower() == "off":
+        record("aws", "AI may store deal documents", SKIP, "DEAL_DOCUMENTS=off")
+    elif not deal_docs_write_test:
+        record("aws", "AI may store deal documents", SKIP, "run again with --deal-docs-write-test to check it")
+    else:
+        key = f"{deal_prefix}selftest/{socket.gethostname() or 'server'}.txt"
+        s3w, step = boto3.client("s3", region_name=region), "s3:PutObject"
+        try:
+            s3w.put_object(Bucket=deal_bucket, Key=key, Body=b"Cleo self-test\n", ContentType="text/plain")
+            step = "s3:GetObject"
+            s3w.get_object(Bucket=deal_bucket, Key=key)["Body"].read()
+            step = "s3:DeleteObject"
+            s3w.delete_object(Bucket=deal_bucket, Key=key)
+            record("aws", "AI may store deal documents", PASS, f"s3://{deal_bucket}/{deal_prefix} (write, read, delete)")
+        except ClientError as e:
+            code = e.response.get("Error", {}).get("Code", "")
+            record("aws", "AI may store deal documents", FAIL, f"{step}: {code}",
+                   f"give the AI's AWS key s3:PutObject, s3:GetObject, s3:DeleteObject on "
+                   f"arn:aws:s3:::{deal_bucket}/{deal_prefix}* (UPDATE_2_AND_3_FOR_MAIN_DEVELOPER.md, step 4)")
 
     bucket, prefix = env("WEBSITE_DOCS_BUCKET"), env("WEBSITE_DOCS_PREFIX")
     s3 = boto3.client("s3", region_name=region)
@@ -477,6 +519,14 @@ def check_ai_service(ai, user, quick):
                "the AI accepts calls without the service key: check WEBSITE_AUTH_MODE=service")
     except Exception as e:  # noqa: BLE001
         record("ai", "no service key -> 401", FAIL, short(e))
+
+    if env("DEAL_DOCUMENTS").lower() != "off":
+        try:   # Update 3: deal documents routes
+            r = requests.get(ai + "/v1/deals/by-name", params={"name": "selftest"}, timeout=30)
+            record("ai", "deal documents routes exist (no service key -> 401)", PASS if r.status_code == 401 else FAIL,
+                   f"got {r.status_code}", "404: the AI service runs the old code; pull Update 3 and rebuild the image")
+        except Exception as e:  # noqa: BLE001
+            record("ai", "deal documents routes exist", FAIL, short(e))
 
     key = env("COPILOT_SERVICE_KEY")
     if not user:
@@ -616,6 +666,7 @@ def main():
     ap.add_argument("--s3-key", default="")
     ap.add_argument("--quick", action="store_true")
     ap.add_argument("--log-write-test", action="store_true")
+    ap.add_argument("--deal-docs-write-test", action="store_true")
     ap.add_argument("--list-users", action="store_true")
     a = ap.parse_args()
 
@@ -639,7 +690,7 @@ def main():
     user = safe("database", check_database, a.user.strip())
     safe("schema", check_schema)
     safe("models", check_models, a.quick)
-    safe("aws", check_aws, a.s3_key.strip(), a.log_write_test)
+    safe("aws", check_aws, a.s3_key.strip(), a.log_write_test, a.deal_docs_write_test)
     safe("ai", check_ai_service, a.ai.rstrip("/"), user, a.quick)
     if a.site:
         safe("proxy", check_proxy, a.site, a.cookie, a.api_base, a.quick)

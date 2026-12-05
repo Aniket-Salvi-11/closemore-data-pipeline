@@ -7,7 +7,7 @@ check and undo it. The scripts are in this folder:
 |---|---|
 | `prod_migration.sql` | adds everything the Copilot needs (safe to run more than once) |
 | `prod_rollback.sql` | removes all of it again |
-| `test_prod_migration.py` | the test we ran: your schema + made-up data, 97 checks |
+| `test_prod_migration.py` | the test we ran: your schema + made-up data, 139 checks |
 
 ## 1. In one paragraph
 
@@ -26,6 +26,7 @@ behaviour: **nothing the main app uses is changed or removed.**
 | schema `rbac` | a signing secret, the signed-identity functions and the access rules (`can_see_deal`, `can_see_contact`, …) |
 | two policies per Copilot table, **for `copilot_ro` only** | `copilot_allow` (permissive) + `copilot_rules` (restrictive). Postgres requires every restrictive policy to pass, so the Copilot sees exactly the Copilot rules, whatever the existing policies would allow |
 | table `copilot_documents` + `rbac.doc_*` functions | the list of documents indexed for the Copilot (owner, region, status) |
+| (Update 3) columns `Deal_ID`, `Locked` on `copilot_documents` + `rbac.can_see_doc`, `doc_create_for_deal`, `can_lock_doc`, `doc_set_lock` | deal documents with a padlock: locked = only people who can see the deal; unlocked = everyone in the deal's region. When a deal is deleted, its documents are hidden at once and the AI removes them (`rbac.deal_docs_orphaned`, `rbac.doc_purge_orphan`). No foreign key and no trigger on `deals` (`docs/DEAL_DOCUMENTS_API.md`) |
 
 **Tables the Copilot can read:** deals, deal_team_members, deal_contacts, line_items, contacts, users, pipelines,
 deal_types, products, organization_regions, organizations.
@@ -115,6 +116,11 @@ executives with and without region, reps, a rep with no region, an inactive user
 - **the main app's view is identical** before the migration, after it, and after rollback (row counts per table for
   three different main-app sessions); the main app can still add any deal team member (no new trigger);
 - documents: upload only into allowed regions, visible only to the right users.
+- (Update 3, 2026-12-05, on PostgreSQL 18 with the same schema: 139/139) deal documents: upload only to deals the
+  user can see, region taken from the deal, locked by default; who sees locked and unlocked documents, who may lock
+  and delete; documents of a deleted deal are hidden from everyone and removed by the clean-up, and nothing else
+  is; no foreign key on `deals`. Also: running the new migration on top of the old one keeps existing documents
+  unchanged. The API on top of it: `backend/test_deal_documents_api.py`, 41/41.
 
 Also run: the AI service code itself against the migrated schema (login, deals, `/v1/ask`, document index and
 remove): 7/7.

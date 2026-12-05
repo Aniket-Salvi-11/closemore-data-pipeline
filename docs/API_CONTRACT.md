@@ -102,6 +102,11 @@ The user deleted a stopped question from the chat. Only written to the AI's sess
 
 `{"status": "ok", "brain_endpoint": …, "sql_rag_endpoint": …}`. No login needed; use it for load balancer checks.
 
+## Deal documents (Update 3)
+
+Upload, list, view (5-minute link), padlock and delete for PDFs that belong to one deal, under `/v1/deals/...` and
+`/v1/documents/...`, with the same two headers as `/v1/ask`. Full reference: `docs/DEAL_DOCUMENTS_API.md`.
+
 ## Documents uploaded on the website
 
 ### POST /internal/index
