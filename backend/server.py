@@ -109,6 +109,7 @@ from config import (log, SQL_RAG_URL, SQL_RAG_MODEL, _brain_url_env, BRAIN_URL, 
     SQL_MAX_TOKENS, SQL_STATEMENT_TIMEOUT_MS, CONTEXT_TOKENS, CONTEXT_WARN_TOKENS, ANSWER_MODEL_ROWS,
     ANSWER_MODEL_COLS, RAG_MODE, RAG_STRONG_DISTANCE, RAG_MAX_DISTANCE, RAG_JUDGE_URL, RAG_JUDGE_ON_ERROR,
     NOT_IN_DOCS, PARALLEL_BOTH)
+from resources import embed_model, _allowed_schema, schema_dict, schema_str, s3vectors
 
 
 # ============================================================
@@ -243,23 +244,6 @@ if FIX_WITH_BRAIN:
 if not _brain_url_env:
     log.warning("BRAIN_URL not set -- routing and final answers are using the BASE model (temporary fallback).")
 
-log.info("Loading embedding model for RAG retrieval...")
-embed_model = SentenceTransformer(EMBED_MODEL)
-
-def _allowed_schema(schema, allowed):
-    """Only the tables the RBAC SQL guard allows (rbac.ALLOWED_TABLES). The model is never shown a table it cannot use."""
-    if not allowed:
-        return schema
-    allowed = {str(t).lower() for t in allowed}
-    return {t: info for t, info in schema.items() if t.lower() in allowed}
-
-
-with open(SCHEMA_PATH, encoding="utf-8") as f:
-    schema_dict = _allowed_schema(json.load(f), getattr(rbac, "ALLOWED_TABLES", None))
-log.info(f"SQL schema: {len(schema_dict)} tables the RBAC guard allows: {', '.join(sorted(schema_dict))}")
-schema_str = schema_format.format_schema(schema_dict)       # compact text for the SQL prompt
-
-s3vectors = boto3.client("s3vectors", region_name=AWS_REGION)
 docs.configure(embed_model=embed_model, s3vectors=s3vectors)     # RBAC: share the model and the client
 
 log.info("Server ready.")
