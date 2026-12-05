@@ -2285,6 +2285,184 @@ def test_upload_refuses_a_prefix_inside_the_documents_folder():
         os.environ.pop("DOCS_PREFIX", None)
         restore()
 
+# ======================================================================= Part 20: several questions at once, Stop button
+import threading as _th
+
+
+def _ask_cid(user, q, cid, sid):
+    return client.post("/ask", json={"question": q, "history": [], "session_id": sid, "client_request_id": cid},
+                       headers={"X-Demo-User": user}).json()
+
+
+def _pipeline(fn):
+    patch(server, "_run_pipeline", fn)
+    patch(server, "UNDERSTAND_ENABLED", True)
+    patch(server, "GUARD_MODEL_ACTION", "block")
+
+
+def test_two_questions_are_answered_at_the_same_time():
+    _setup(); _fake_models({"understand": _J("SQL")})
+    both_inside = _th.Barrier(2, timeout=10)            # breaks (error answer) if the second has to wait for the first
+    def run(question, is_retry, route=None, pinned=(), **kw):
+        both_inside.wait()
+        return "SQL", f"body for {question}", None, False
+    _pipeline(run)
+    try:
+        out = {}
+        t = _th.Thread(target=lambda: out.setdefault("a", ask_as("seed-u-1", "which deals look risky", sid="sess-par-0001")))
+        t.start()
+        out["b"] = ask_as("seed-u-5", "which contacts are new", sid="sess-par-0002")
+        t.join(15)
+        assert "body for which deals look risky" in out["a"]["answer"], out["a"]
+        assert "body for which contacts are new" in out["b"]["answer"], out["b"]
+    finally:
+        restore()
+
+
+def test_more_questions_than_slots_wait_for_a_free_slot():
+    _setup(); _fake_models({"understand": _J("SQL")})
+    patch(server, "_pipeline_slots", _th.BoundedSemaphore(1))
+    entered, release = [], _th.Event()
+    def run(question, is_retry, route=None, pinned=(), **kw):
+        entered.append(question)
+        release.wait(10)
+        return "SQL", "body", None, False
+    _pipeline(run)
+    try:
+        t1 = _th.Thread(target=lambda: ask_as("seed-u-1", "which deals look risky", sid="sess-par-0003")); t1.start()
+        t2 = _th.Thread(target=lambda: ask_as("seed-u-5", "which contacts are new", sid="sess-par-0004")); t2.start()
+        import time as _t; _t.sleep(1.0)
+        assert len(entered) == 1                                    # one slot: the second waits
+        release.set(); t1.join(15); t2.join(15)
+        assert len(entered) == 2                                    # and runs when the slot is free
+    finally:
+        release.set(); restore()
+
+
+def test_stop_ends_the_question_before_its_next_model_call():
+    _setup(); _fake_models({"understand": _J("SQL")})
+    started, go, after_stop = _th.Event(), _th.Event(), []
+    def run(question, is_retry, route=None, pinned=(), **kw):
+        started.set(); go.wait(10)
+        server.check_stopped()                                      # what every model call does first
+        after_stop.append("model called")
+        return "SQL", "body", None, False
+    _pipeline(run)
+    try:
+        before = len(_index("errors"))
+        out = {}
+        t = _th.Thread(target=lambda: out.setdefault("r", _ask_cid("seed-u-1", "which deals look risky",
+                                                                   "cid-stop-0001", "sess-stop-0001")))
+        t.start(); assert started.wait(10)
+        stop = lambda user, cid: client.post("/stop", json={"client_request_id": cid}, headers={"X-Demo-User": user})
+        assert stop("seed-u-5", "cid-stop-0001").status_code == 404           # someone else's question
+        r = stop("seed-u-1", "cid-stop-0001")
+        assert r.status_code == 200 and r.json()["stopped"] is True
+        go.set(); t.join(15)
+        assert out["r"]["route"] == "STOPPED" and after_stop == []
+        assert out["r"].get("error_ref") is None and len(_index("errors")) == before   # a stop is not an error
+        assert not server._running                                              # cleaned up
+    finally:
+        go.set(); restore()
+
+
+def test_stop_that_arrives_before_its_question_still_stops_it():
+    _setup(); _fake_models({"understand": _J("SQL")})
+    def run(question, is_retry, route=None, pinned=(), **kw):
+        server.check_stopped()
+        return "SQL", "body", None, False
+    _pipeline(run)
+    try:
+        h = {"X-Demo-User": "seed-u-1"}
+        assert client.post("/stop", json={"client_request_id": "cid-early-0001"}, headers=h).json()["stopped"] is False
+        assert _ask_cid("seed-u-1", "which deals look risky", "cid-early-0001", "sess-stop-0002")["route"] == "STOPPED"
+        assert _ask_cid("seed-u-1", "which deals look risky", "cid-early-0002", "sess-stop-0002")["route"] == "SQL"
+        assert client.post("/stop", json={"client_request_id": "x"}, headers=h).status_code == 400
+        assert client.post("/stop", json={"client_request_id": "cid-early-0003"}).status_code == 401
+    finally:
+        restore()
+
+# ======================================================================= Part 21: BOTH runs SQL and documents at the same time
+def _both_sql(status="empty"):
+    return {"status": status, "message": "No CRM records.", "rows": [], "columns": [], "sql": None, "error": None}
+
+
+def test_both_runs_the_sql_and_document_parts_at_the_same_time():
+    together = _th.Barrier(2, timeout=10)              # breaks if one part has to wait for the other to finish
+    def sql(question, url, pinned):
+        together.wait()
+        return _both_sql()
+    def docs(question):
+        together.wait()
+        return [], "Payment is due in 30 days."
+    patch(server, "run_sql_agent", sql); patch(server, "_document_part", docs); patch(server, "PARALLEL_BOTH", True)
+    try:
+        route, body, _sql, _offer = server._run_pipeline("deals of Priya and the payment terms", False, "BOTH",
+                                                         parts=("deals of Priya", "payment terms"))
+        assert route == "BOTH" and body.startswith("Payment is due in 30 days.")
+        assert "No CRM records matched: deals of Priya" in body
+    finally:
+        restore()
+
+
+def test_both_document_errors_and_stop_reach_the_answer():
+    patch(server, "run_sql_agent", lambda q, u, p: _both_sql()); patch(server, "PARALLEL_BOTH", True)
+    def failing(question):
+        raise server.LLMError("timeout", "model too slow")
+    patch(server, "_document_part", failing)
+    try:
+        try:
+            server._run_pipeline("q", False, "BOTH")
+            raise AssertionError("the document error was lost")
+        except server.LLMError as e:
+            assert e.kind == "timeout"
+        ev = _th.Event(); ev.set()                         # Stop already pressed: the document part sees it too
+        token = server._turn_stop.set(ev)
+        patch(server, "_document_part", lambda q: (server.check_stopped(), ([], None))[1])
+        try:
+            server._run_pipeline("q", False, "BOTH")
+            raise AssertionError("Stop was lost")
+        except server.QuestionStopped:
+            pass
+        finally:
+            server._turn_stop.reset(token)
+    finally:
+        restore()
+
+
+def test_both_one_after_the_other_when_switched_off():
+    order = []
+    patch(server, "run_sql_agent", lambda q, u, p: (order.append("sql"), _both_sql())[1])
+    patch(server, "_document_part", lambda q: (order.append("docs"), ([], "Doc answer."))[1])
+    patch(server, "PARALLEL_BOTH", False)
+    try:
+        route, body, _s, _o = server._run_pipeline("q", False, "BOTH")
+        assert order == ["sql", "docs"] and body.startswith("Doc answer.")
+    finally:
+        restore()
+
+
+def test_stopped_and_deleted_questions_are_normal_log_records():
+    _setup(); _fake_models({"understand": _J("SQL")})
+    _pipeline(lambda question, is_retry, route=None, pinned=(), **kw: (server.check_stopped(), ("SQL", "b", None, False))[1])
+    try:
+        h = {"X-Demo-User": "seed-u-1"}
+        before = len(_index("errors"))
+        client.post("/stop", json={"client_request_id": "cid-del-0001"}, headers=h)
+        assert _ask_cid("seed-u-1", "which deals look risky", "cid-del-0001", "sess-del-0001")["route"] == "STOPPED"
+        r = client.post("/question-deleted", json={"client_request_id": "cid-del-0001", "question": "which deals look risky",
+                                                   "session_id": "sess-del-0001"}, headers=h)
+        assert r.status_code == 200
+        recs = [json.loads(x) for x in open(server.session_logger.session_file("sess-del-0001"), encoding="utf-8")]
+        assert [x["route"] for x in recs[-2:]] == ["STOPPED", "DELETED"]
+        assert recs[-2]["client_request_id"] == recs[-1]["client_request_id"] == "cid-del-0001"   # linked
+        assert recs[-1]["user_id"] == "seed-u-1" and recs[-1]["question"] == "which deals look risky"
+        assert len(_index("errors")) == before                                    # neither is an error
+        assert client.post("/question-deleted", json={"client_request_id": "x"}, headers=h).status_code == 400
+        assert client.post("/question-deleted", json={"client_request_id": "cid-del-0002"}).status_code == 401
+    finally:
+        restore()
+
 
 if __name__ == "__main__":
     fns = [v for k, v in globals().items() if k.startswith("test_") and callable(v)]

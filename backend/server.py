@@ -51,8 +51,10 @@ import time
 import logging
 import threading
 from collections import OrderedDict
+from contextlib import contextmanager
 from types import SimpleNamespace
 from contextvars import ContextVar          # SOURCES
+from contextvars import copy_context        # BOTH: the document part runs in a thread with this request's context
 
 import boto3
 import psycopg2
@@ -178,6 +180,28 @@ class LLMError(RuntimeError):
         return conv.SYSTEM_MSG
 
 
+# ---- Stop button: the user can stop a question that is still being answered ----
+class QuestionStopped(BaseException):
+    """The user pressed Stop. A BaseException on purpose: the pipeline's many `except Exception` blocks must let it
+    through instead of turning it into an error answer. Caught only in _handle()."""
+
+
+_STOP_ID_RE = re.compile(r"^[A-Za-z0-9_-]{8,64}$")
+_running = {}                     # client_request_id -> {"user_id", "event"} for questions being answered now
+_stopped_early = OrderedDict()    # Stop that arrived before its question: client_request_id -> (user_id, time)
+_running_lock = threading.Lock()
+_turn_stop = ContextVar("turn_stop", default=None)    # this request's stop flag (threading.Event) or None
+
+
+def check_stopped():
+    """Raises QuestionStopped when the user pressed Stop for the current question. Called before every model call
+    and while waiting for a free slot; a model call already running finishes first (a few seconds at most)."""
+    ev = _turn_stop.get()
+    if ev is not None and ev.is_set():
+        session_logger.log_event("stopped", note="stopped by the user")
+        raise QuestionStopped()
+
+
 def _llm_failed(model, purpose, t0, error, kind=None):
     session_logger.log_event("llm_error", purpose=purpose, model=model, error_kind=kind,
                              seconds=round(time.time() - t0, 2), error=error)
@@ -194,6 +218,7 @@ def generate_ex(url, prompt, max_new_tokens=GENERATION_MAX_TOKENS, purpose=""):
         "temperature": 0,
         "stream": False,
     }
+    check_stopped()                                   # Stop pressed: no new model call
     t0 = time.time()
     try:
         r = requests.post(url, json=payload, timeout=(LLM_CONNECT_TIMEOUT_S, LLM_TIMEOUT_S))
@@ -2589,6 +2614,42 @@ def _fallback_to_sql(question, pinned):
     return f"{FALLBACK_TO_SQL_NOTE}\n\n{body}", res
 
 
+# BOTH questions: the document part (search + answer) runs in a background thread while the SQL part runs, instead of
+# after it. PARALLEL_BOTH=0 = one after the other (as before).
+PARALLEL_BOTH = os.environ.get("PARALLEL_BOTH", "1") == "1"
+
+
+def _document_part(doc_question):
+    """Search the documents and answer from them. Returns (chunks, answer or None). Sets no request state, so it can
+    run in another thread; the caller sets the source chips."""
+    chunks, rag_question = _retrieve(doc_question)                          # with one spelling-corrected retry
+    rag_answer, _why = _document_answer(rag_question, chunks)               # judge mode: None = documents don't answer it
+    return chunks, rag_answer
+
+
+class _InBackground:
+    """Runs fn(*args) in a thread with a copy of this request's context (user, log, Stop flag). result() waits and
+    returns its value, or raises its error (QuestionStopped and model errors included) in the caller's thread."""
+
+    def __init__(self, fn, *args):
+        self._value = self._error = None
+        ctx = copy_context()
+        self._thread = threading.Thread(target=self._run, args=(ctx, fn, args), name="both-documents", daemon=True)
+        self._thread.start()
+
+    def _run(self, ctx, fn, args):
+        try:
+            self._value = ctx.run(fn, *args)
+        except BaseException as e:               # handed to the caller, never lost
+            self._error = e
+
+    def result(self):
+        self._thread.join()
+        if self._error is not None:
+            raise self._error
+        return self._value
+
+
 def _run_pipeline(question, is_retry, route=None, pinned=(), parts=None):
     """Returns (route, body, sql_result, offer_retry). route: decided by the understander, else by orchestrate().
     parts: for BOTH, (CRM part, document part) from the understander; each side then gets only its own part.
@@ -2606,6 +2667,10 @@ def _run_pipeline(question, is_retry, route=None, pinned=(), parts=None):
         log.info("Retry: the fine-tuned model will write the SQL")
 
     sql_result = rag_answer = None
+    documents = None
+    if route == "BOTH" and PARALLEL_BOTH:                   # start the document part now; it runs while SQL does
+        documents = _InBackground(_document_part, doc_question)
+        session_logger.log_event("both_parallel", started=True)
     if route in ("SQL", "BOTH"):
         sql_result = run_sql_agent(sql_question, sql_url, pinned)
         if sql_result["status"] == "blocked":
@@ -2625,9 +2690,8 @@ def _run_pipeline(question, is_retry, route=None, pinned=(), parts=None):
             sql_result["scoped"] = _is_scoped(sql_result.get("entity_id"))
             session_logger.log_event("table_built", table=bool(table), rows=len(sql_result["rows"]), chart=chart)
     if route in ("RAG", "BOTH"):
-        chunks, rag_question = _retrieve(doc_question)                      # with one spelling-corrected retry
+        chunks, rag_answer = documents.result() if documents else _document_part(doc_question)
         _rag_sources.set(_sources_from(chunks))                              # SOURCES
-        rag_answer, rag_why = _document_answer(rag_question, chunks)       # judge mode: None = documents don't answer it
         if rag_answer is None:
             chunks = []
             _rag_sources.set(None)                                           # no chips for an answer we don't show
@@ -2744,8 +2808,29 @@ def _mark_failure(record, _base):
 
 session_logger.add_listener(_mark_failure)
 
-# The CPU model endpoints handle one request at a time; queue instead of piling up.
-_pipeline_lock = threading.Lock()
+# Several questions are answered at the same time (different users, or one user in two tabs), up to
+# MAX_PARALLEL_QUESTIONS; more wait for a free slot. 1 = the old behaviour (one question at a time).
+# The model server queues the model calls itself; a slot only limits how many pipelines are in flight.
+try:
+    MAX_PARALLEL_QUESTIONS = max(1, int(os.environ.get("MAX_PARALLEL_QUESTIONS", "4")))
+except ValueError:
+    MAX_PARALLEL_QUESTIONS = 4
+_pipeline_slots = threading.BoundedSemaphore(MAX_PARALLEL_QUESTIONS)
+
+
+@contextmanager
+def _pipeline_slot():
+    """Waits for a free slot (Stop still works while waiting), holds it while the question is answered."""
+    t0 = time.time()
+    while not _pipeline_slots.acquire(timeout=0.5):
+        check_stopped()
+    waited = time.time() - t0
+    if waited >= 1:
+        session_logger.log_event("queue", waited_s=round(waited, 1), slots=MAX_PARALLEL_QUESTIONS)
+    try:
+        yield
+    finally:
+        _pipeline_slots.release()
 
 
 class HistoryTurn(BaseModel):
@@ -2756,6 +2841,17 @@ class HistoryTurn(BaseModel):
 class AskRequest(BaseModel):
     question: str
     history: list[HistoryTurn] = []
+    session_id: str | None = None
+    client_request_id: str | None = None   # optional: id the browser made for this question, used by POST /stop
+
+
+class StopRequest(BaseModel):
+    client_request_id: str
+
+
+class DeletedRequest(BaseModel):
+    client_request_id: str
+    question: str | None = None
     session_id: str | None = None
 
 
@@ -2811,6 +2907,42 @@ def feedback(body: FeedbackRequest, user: rbac.CurrentUser = Depends(rbac.get_cu
     log_uploader.record_feedback(record)                                      # LOGS: feedback index (never raises)
     log.info(f"feedback {rating} for {body.request_id} from {user.user_id}")
     return {"ok": True, "request_id": body.request_id, "rating": rating}
+
+
+@app.post("/stop")
+def stop(body: StopRequest, user: rbac.CurrentUser = Depends(rbac.get_current_user)):
+    """Stop button: stops the user's question that is still being answered (before its next model call).
+    Only the user who asked can stop it. A Stop that arrives before its question is remembered for 2 minutes."""
+    cid = (body.client_request_id or "").strip()
+    if not _STOP_ID_RE.match(cid):
+        raise HTTPException(status_code=400, detail="client_request_id is not valid")
+    with _running_lock:
+        run = _running.get(cid)
+        if run is None:
+            now = time.time()
+            _stopped_early[cid] = (user.user_id, now)
+            while _stopped_early and (len(_stopped_early) > 1000 or now - next(iter(_stopped_early.values()))[1] > 120):
+                _stopped_early.popitem(last=False)
+            return {"ok": True, "stopped": False}
+        if run["user_id"] != user.user_id:
+            raise HTTPException(status_code=404, detail="Question not found.")
+        run["event"].set()
+    log.info(f"stop requested for {cid} by {user.user_id}")
+    return {"ok": True, "stopped": True}
+
+
+@app.post("/question-deleted")
+def question_deleted(body: DeletedRequest, user: rbac.CurrentUser = Depends(rbac.get_current_user)):
+    """The user deleted a stopped question from the chat. Written to the session log as a normal record
+    (route DELETED), linked to the stopped question by client_request_id. Not an error, not feedback."""
+    cid = (body.client_request_id or "").strip()
+    if not _STOP_ID_RE.match(cid):
+        raise HTTPException(status_code=400, detail="client_request_id is not valid")
+    rec = session_logger.start(body.session_id, (body.question or "").strip()[:2000])
+    session_logger.note(user_id=user.user_id, role=user.role, client_request_id=cid)
+    session_logger.log_event("deleted", note="the user deleted this stopped question from the chat")
+    session_logger.finish(rec, route="DELETED", answer="", outcome="ok")
+    return {"ok": True}
 
 
 @app.get("/health")
@@ -2883,9 +3015,44 @@ def _handle(req, question):
     user = rbac.request_user()
     session_logger.note(user_id=getattr(user, "user_id", None), role=getattr(user, "role", None))   # LOGS: who asked
     _turn_response.set(None)
-    resp = _handle_answer(req, question)
+    stop_id = _register_stop(req.client_request_id, user)
+    try:
+        resp = _handle_answer(req, question)
+    except QuestionStopped:                  # the user pressed Stop: nothing is remembered for this question
+        log.info("Question stopped by the user")
+        resp = _reply(question, "STOPPED", STOPPED_MSG)
+    finally:
+        _unregister_stop(stop_id)
     _turn_response.set(resp)                 # LOGS: _mark_failure() adds the Ref when the log calls this a failure
     return resp
+
+
+STOPPED_MSG = "Stopped."
+
+
+def _register_stop(client_request_id, user):
+    """Gives this question a stop flag the user can set with POST /stop. Returns the id, or None (no Stop)."""
+    cid = client_request_id if isinstance(client_request_id, str) and _STOP_ID_RE.match(client_request_id) else None
+    if cid is None:
+        _turn_stop.set(None)
+        return None
+    ev = threading.Event()
+    uid = getattr(user, "user_id", None)
+    with _running_lock:
+        early = _stopped_early.pop(cid, None)
+        if early and early[0] == uid:        # Stop was pressed before the question reached the server
+            ev.set()
+        _running[cid] = {"user_id": uid, "event": ev}
+    _turn_stop.set(ev)
+    session_logger.note(client_request_id=cid)        # LOGS: links this question to a later Stop / Delete
+    return cid
+
+
+def _unregister_stop(cid):
+    if cid:
+        with _running_lock:
+            _running.pop(cid, None)
+    _turn_stop.set(None)
 
 
 def _handle_answer(req, question):
@@ -2971,7 +3138,7 @@ def _handle_question(req, question):
             session_logger.log_event("conversation", note="same question as an earlier failure: single retry")
 
     notes = []
-    with _pipeline_lock:
+    with _pipeline_slot():
         try:
             pinned = []
             parts = None                            # BOTH split into (CRM part, document part), when the understander gave one
