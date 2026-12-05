@@ -33,6 +33,15 @@ Names: entity_lookup.py resolves names with exact match, then pg_trgm candidates
 Documents: chunks up to RAG_STRONG_DISTANCE are relevant, up to RAG_MAX_DISTANCE "weak", farther ones are dropped (nothing left -> a plain message, no model call).
 Model errors: unreachable / timed out / rejected are told apart (connect timeout LLM_CONNECT_TIMEOUT_S) and never get a retry offer.
 
+Files (server.py was split; the code moved unchanged):
+    server.py      routes, the pipeline, and everything the RBAC freeze covers or that reads data per user:
+                   ask(), orchestrate(), _check_sql, run_sql_agent, _try_template, run_rag_retrieval, source chips
+    config.py      settings (+ override() for tests)                    resources.py   embedding model, schema, S3 Vectors
+    llm_client.py  model calls, Stop                                     turn_state.py  per-request state (ContextVars)
+    dialog.py      small talk, understanding call, safety re-check       people.py      names, "which one?" choices
+    sql_steps.py   SQL prompts, EXPLAIN, execute                         rag_answer.py  answers from documents, judge
+    answers.py     the text above a table, follow-up rewrite             api_models.py  request bodies
+
 Run:  uvicorn server:app --host 0.0.0.0 --port 8000
 Logs: one file per chat session in the "logs" folder (see session_logger.py); LOG_DIR changes the folder.
 Optional env: LLM_CONTEXT_TOKENS (8000), LLM_CONNECT_TIMEOUT_S (10), RAG_STRONG_DISTANCE (0.58), RAG_MAX_DISTANCE (0.75), ANSWER_MODEL_ROWS, ANSWER_MODEL_COLS,
@@ -85,9 +94,8 @@ import session_store
 
 
 # ============================================================
-# CONFIG
+# ENVIRONMENT CHECK (the settings themselves are in config.py)
 # ============================================================
-
 
 _REQUIRED_ENV = ["POSTGRES_HOST", "POSTGRES_PORT", "POSTGRES_DB", "POSTGRES_USER",
                  "POSTGRES_PASSWORD", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY",
@@ -100,6 +108,9 @@ if _missing:
 # server.X keeps working for the tests and tools. Tests and tools change a setting with config.override(), which sets it
 # in every file that uses it.
 # ---- split modules (imported after the environment check) ----
+from api_models import (HistoryTurn, AskRequest, StopRequest, DeletedRequest, FeedbackRequest, _answers,
+    _answers_lock, MAX_REMEMBERED_ANSWERS, _feedback_lock, _meta)
+from answers import (_log_answer, _code_fallback, synthesize_answer, _ID_REQUEST, _wants_ids, _maybe_rewrite)
 from rag_answer import (_display_name, run_rag_answer, _is_weak, _SPELL_SKIP, _spelling_candidates, _fix_spelling,
     _JUDGE_PROMPT, _judge, _document_answer)
 from sql_steps import (SQL_SYSTEM, _facts_block, _generate_prompt, _fix_prompt, _improve_prompt, _prepare_sql,
@@ -133,11 +144,6 @@ from config import (log, SQL_RAG_URL, SQL_RAG_MODEL, _brain_url_env, BRAIN_URL, 
     ANSWER_MODEL_COLS, RAG_MODE, RAG_STRONG_DISTANCE, RAG_MAX_DISTANCE, RAG_JUDGE_URL, RAG_JUDGE_ON_ERROR,
     NOT_IN_DOCS, PARALLEL_BOTH)
 from resources import embed_model, _allowed_schema, schema_dict, schema_str, s3vectors
-
-
-# ============================================================
-# LLM ENDPOINT CALLS
-# ============================================================
 
 
 # ============================================================
@@ -402,8 +408,8 @@ def _docs_names_split(und, question, route):
 # ============================================================
 # SQL AGENT  (max 2 model calls, max 2 database runs)
 # ============================================================
-# Every SQL prompt starts with the SAME text (instructions + schema) so the llama.cpp server can reuse
-# its already-processed prefix; only the short task part at the end changes.
+# The SQL prompts and the EXPLAIN / execute steps are in sql_steps.py. Here: the fixed templates, the name facts and the
+# SQL agent itself -- every per-user database read stays in this file, next to the RBAC code.
 
 
 def _check_sql(conn, sql):
@@ -998,148 +1004,9 @@ def _cited_sources(answer):
     return used[:8]
 
 
-def _log_answer(source, problems=None, **extra):
-    session_logger.log_event("answer_check", source=source, passed=not problems, problems=problems or [], **extra)
-    session_logger.note(answer_source=source)
-
-
-def _code_fallback(code_text, rag_answer):
-    return code_text if rag_answer is None else f"{code_text}\n\n{rag_answer}"
-
-
-def synthesize_answer(question, sql_result=None, rag_answer=None, table_shown=False):
-    has_rows = bool(sql_result and sql_result.get("rows"))
-    code_text = answer_text.build_summary(sql_result, table_shown, max_rows=guardrails.MAX_ROWS) if has_rows else None
-
-    people = _turn_people.get()
-    if has_rows and people and not sql_result.get("entity"):          # several chosen people: "Found 9 deals for 4 people"
-        sql_result = dict(sql_result, entity=f"{len(people)} {_KIND_NOUNS.get(people[0].get('kind', 'user'), 'matches')}")
-        code_text = answer_text.build_summary(sql_result, table_shown, max_rows=guardrails.MAX_ROWS)
-
-    # 1) Known question shapes (templates): CODE writes the sentence. No model call, instant, cannot contradict the rows.
-    if has_rows and rag_answer is None and answer_text.has_builder(sql_result.get("template")):
-        _log_answer("code")
-        return code_text
-    # 1b) C3: any answer with a table, or about several chosen people: CODE writes the sentence too. The model never
-    #     describes rows it only partly saw, so it cannot add a false sentence ("X is not recorded").
-    if has_rows and rag_answer is None and (table_shown or people):
-        _log_answer("code", reason="table" if table_shown else "several people")
-        return code_text
-    # 1c) BOTH with a table: the same rule for the CRM part. CODE writes the sentence about the rows, followed by the
-    #     document answer unchanged (it is already grounded, with its sources). The model miscounted the rows here
-    #     ("2 open deals" above a 3-row table). Without a table (e.g. a count), the model still links the two parts.
-    if has_rows and rag_answer is not None and (table_shown or people) and code_text:
-        _log_answer("code+documents", reason="table" if table_shown else "several people")
-        return _code_fallback(code_text, rag_answer)
-
-    # 2) Everything else: the model writes it from a SMALL slice of the rows, and the result is checked in code.
-    context_parts = []
-    if has_rows:
-        head, table_str = answer_text.rows_for_model(sql_result["columns"], sql_result["rows"], max_rows=ANSWER_MODEL_ROWS,
-                                                     max_cols=ANSWER_MODEL_COLS, show_ids=sql_result.get("show_ids", False))
-        context_parts.append(f"[SQL Result -- {head}]\n{table_str}")
-        if sql_result.get("scoped"):
-            context_parts.append("[These rows are only the deals THIS user is allowed to see. When you give a count or total, "
-                                 "say it is of the deals they can see, e.g. \"4 deals that you can see\".]")
-        if sql_result.get("entity"):
-            context_parts.append(f"[The rows were filtered to: {sql_result['entity']}]")
-        elif sql_result.get("entities"):
-            context_parts.append("[Names recognised in the question: " + ", ".join(sql_result["entities"]) + "]")
-    if rag_answer is not None:
-        context_parts.append(f"[Answer drawn from document search]\n{rag_answer}")
-
-    context = "\n\n".join(context_parts) if context_parts else "(no data retrieved)"
-    if has_rows and table_shown:
-        table_note = ("The user already sees the full table under your answer, so never mention it. Write ONE or TWO short sentences: "
-                      "the main finding, such as the highest, the lowest, or how many there are. Do NOT list or repeat the rows.\n")
-    elif has_rows:
-        table_note = "Answer in one short sentence.\n"
-    else:
-        table_note = ""
-    cites = answer_text.cited_sources(rag_answer)
-    source_note = ("The document answer cites its documents as (Source N). Keep every (Source N) reference exactly as written, "
-                   "right after the fact it supports. Do not renumber, add or remove source numbers.\n" if cites else "")
-    # BOTH: answer both parts and connect them where the context really links them (the same deal, person or company)
-    both_note = ("The question has a CRM part and a document part: answer both. Where the document information is about the "
-                 "same deal, person or company as the rows, connect them in one sentence. Never invent a link the context "
-                 "does not show.\n" if (has_rows and rag_answer is not None) else "")
-    prompt = f"""Answer the question using ONLY the context below.
-
-If context includes an SQL Result, that is an authoritative structured fact from the live database.
-If context includes an "Answer drawn from document search", that was already grounded in source
-documents by a separate step -- synthesize it into your final answer, but if it says information
-wasn't found, don't invent something instead.
-
-Do NOT perform any arithmetic, summing, or multi-step calculations yourself. If the question requires
-combining multiple numeric figures, state each figure separately with its source instead.
-
-If the context doesn't contain enough information to answer, say so clearly instead of guessing.
-If rows are present they DO answer the question; the person's name may not be a column when the rows were filtered to that person.
-Use the column headings to decide what each value is (a contact's name is not the deal owner's name).
-
-Write the answer directly to a CRM user. Never mention "SQL", "queries", "context" or other internal steps.
-If a value shows "(empty)", say it is not recorded.
-{table_note}{source_note}{both_note}
-Context:
-{context}
-
-Question: {question}
-
-Answer:"""
-    try:
-        text, info = generate_ex(BRAIN_URL, prompt, max_new_tokens=(220 if (has_rows and table_shown) else GENERATION_MAX_TOKENS),
-                                 purpose="final_answer")
-    except Exception as e:
-        if code_text is None and rag_answer is None:
-            raise
-        log.warning(f"final-answer model call failed ({str(e)[:200]}); using the code-written answer")
-        _log_answer("code", ["model_call_failed"], error=str(e)[:200])
-        return _code_fallback(code_text, rag_answer) if code_text else rag_answer
-
-    text = answer_text.clean_model_answer(text)            # removes prompt echoes ("Here's the main finding:", "...shown separately")
-    problems = answer_text.check(text, question, sql_result if has_rows else None, table_shown,
-                                 cut_off=info["cut_off"], allowed_text=rag_answer or "")
-    problems += answer_text.source_problems(text, rag_answer)   # the (Source N) chips must match the text
-    if not problems:
-        _log_answer("model")
-        return text
-    log.warning(f"answer check failed {problems}: {text[:150]!r}")
-    if code_text is not None:
-        _log_answer("code", problems, rejected=text[:200])
-        return _code_fallback(code_text, rag_answer)
-    if rag_answer is not None:
-        _log_answer("document_answer", problems, rejected=text[:200])
-        return rag_answer
-    _log_answer("model", problems)
-    return text
-
-
 # ============================================================
 # PIPELINE
 # ============================================================
-
-_ID_REQUEST = re.compile(r"(?<![A-Za-z0-9])ids?\b|\b(?:identifiers?|uuids?)\b", re.I)
-
-
-def _wants_ids(question):
-    """Internal IDs (Deal_ID, Owner_ID ...) stay hidden unless the person asks for them."""
-    return bool(_ID_REQUEST.search(question or ""))
-
-
-def _maybe_rewrite(turns, question):
-    """Follow-up questions are rewritten into standalone questions by the fine-tuned model. Returns (question, changed)."""
-    if not turns or not conv.looks_like_followup(question):
-        return question, False
-    try:
-        raw = generate(BRAIN_URL, conv.build_rewrite_prompt(turns, question), max_new_tokens=80, purpose="rewrite")
-    except Exception as e:
-        log.warning(f"follow-up rewrite failed ({e}); using the question as typed")
-        return question, False
-    new_q, changed = conv.parse_rewrite(raw, question)
-    session_logger.log_event("rewrite", original=question, rewritten=new_q, changed=changed)
-    if changed:
-        log.info(f"Rewrote follow-up: {question!r} -> {new_q!r}")
-    return new_q, changed
 
 
 def _retrieve(question, strong_only=False):
@@ -1381,28 +1248,6 @@ def _pipeline_slot():
         _pipeline_slots.release()
 
 
-class HistoryTurn(BaseModel):
-    role: str
-    content: str
-
-
-class AskRequest(BaseModel):
-    question: str
-    history: list[HistoryTurn] = []
-    session_id: str | None = None
-    client_request_id: str | None = None   # optional: id the browser made for this question, used by POST /stop
-
-
-class StopRequest(BaseModel):
-    client_request_id: str
-
-
-class DeletedRequest(BaseModel):
-    client_request_id: str
-    question: str | None = None
-    session_id: str | None = None
-
-
 class AskResponse(BaseModel):
     question: str
     route: str
@@ -1421,13 +1266,6 @@ class AskResponse(BaseModel):
     people: list[dict] | None = None   # optional: several people in one answer -- [{letter, name, label}]; the tables' "Person" column holds the letter
     people_more: list[dict] | None = None   # optional: the other choices from the same list (not in this answer), usable by letter
     choice_prompt: str | None = None   # optional: short "which one?" line to show above the choice buttons (answer keeps the full list)
-
-
-class FeedbackRequest(BaseModel):
-    request_id: str
-    rating: str                       # up | down | none (none = the user removed their rating)
-    comment: str | None = None
-    session_id: str | None = None
 
 
 @app.post("/feedback")
@@ -1500,27 +1338,6 @@ def health():
         "brain_endpoint": _ping(BRAIN_URL),
         "sql_rag_endpoint": _ping(SQL_RAG_URL),
     }
-
-
-_answers = OrderedDict()                 # request_id -> who asked what (for /feedback), bounded
-_answers_lock = threading.Lock()
-MAX_REMEMBERED_ANSWERS = 5000
-_feedback_lock = threading.Lock()
-
-
-def _meta(question, route, answer):
-    """request_id + elapsed_ms for the response; remembers the answer so /feedback can be checked and logged."""
-    rec = session_logger.current()
-    if rec is None:
-        return {}
-    user = rbac.request_user()
-    with _answers_lock:
-        _answers[rec.request_id] = {"user_id": getattr(user, "user_id", None), "role": getattr(user, "role", None),
-                                    "session_id": rec.session_id, "question": question, "route": route,
-                                    "answer": str(answer or "")[:500], "time": rec.started_iso}
-        while len(_answers) > MAX_REMEMBERED_ANSWERS:
-            _answers.popitem(last=False)
-    return {"request_id": rec.request_id, "elapsed_ms": int((time.time() - rec.started) * 1000)}
 
 
 def _reply(question, route, answer):

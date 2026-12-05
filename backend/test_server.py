@@ -23,6 +23,9 @@ client = TestClient(server.app, raise_server_exceptions=False)
 H = {"X-Demo-User": "seed-u-1"}
 SRC = open(os.path.join(HERE, "server.py"), encoding="utf-8").read()
 TREE = ast.parse(SRC)
+# server.py is split into several files (config.CLEO_MODULES). The RBAC freeze checks below read server.py itself; the
+# "every data read goes through RBAC" checks read ALL the files, so code moved out of server.py is still checked.
+ALL_TREES = [ast.parse(open(os.path.join(HERE, m + ".py"), encoding="utf-8").read()) for m in server.config.CLEO_MODULES]
 
 _saved = {}
 
@@ -70,7 +73,7 @@ def test_rbac_functions_are_unchanged():
 
 
 def _calls():
-    for node in ast.walk(TREE):
+    for node in (n for t in ALL_TREES for n in ast.walk(t)):
         if isinstance(node, ast.Call):
             yield node
 
@@ -96,7 +99,7 @@ def test_entity_lookup_only_uses_the_lookup_connection():
 
 def test_request_connection_only_for_the_sql_steps():
     users = set()
-    for fn in [n for n in ast.walk(TREE) if isinstance(n, ast.FunctionDef)]:
+    for fn in [n for t in ALL_TREES for n in ast.walk(t) if isinstance(n, ast.FunctionDef)]:
         for c in ast.walk(fn):
             if isinstance(c, ast.Call) and _name(c.func) == "get_readonly_connection":
                 users.add(fn.name)
