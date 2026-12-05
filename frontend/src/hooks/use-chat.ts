@@ -3,7 +3,10 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import {
   askQuestion,
   sendFeedback,
+  stopQuestion,
+  logDeletedQuestion,
   ApiError,
+  QuestionStoppedError,
   type AnswerChoice,
   type AnswerScope,
   type AnswerSource,
@@ -41,10 +44,16 @@ export interface ChatMessage {
   createdAt?: number;
   /** Id of this answer, used to send feedback. */
   request_id?: string;
+  /** Set when the question failed: the "Ref" shown under the answer. */
+  error_ref?: string;
   /** How long the backend took, in milliseconds. */
   elapsed_ms?: number;
   /** The user's 👍/👎 for this answer. */
   rating?: "up" | "down";
+  /** A question the user stopped before its answer came (it can be deleted). Never goes into `history`. */
+  stopped?: boolean;
+  /** For a question: the id sent with it (links Stop / Delete to its server log). */
+  client_request_id?: string;
   /** For a user message sent by clicking a choice: the text to show (`content` is the value sent). */
   display?: string;
 }
@@ -54,6 +63,8 @@ export interface ChatError {
   question: string;
   /** Human-readable reason shown in the UI. */
   message: string;
+  /** The backend's reference for this failure, when it sent one. */
+  ref?: string;
 }
 
 type ChatStatus = "idle" | "thinking";
@@ -132,6 +143,12 @@ export function useChat() {
   const [status, setStatus] = useState<ChatStatus>("idle");
   const [error, setError] = useState<ChatError | null>(null);
   const inFlight = useRef(false);
+  // The question being answered now: Stop aborts it here and on the server (by its client id).
+  const current = useRef<{
+    controller: AbortController;
+    clientRequestId: string;
+    questionId: string;
+  } | null>(null);
   const messagesRef = useRef<ChatMessage[]>(saved?.messages ?? []);
 
   // One id per chat session (new page load, or after "Clear conversation"); the backend logs per session.
@@ -150,24 +167,34 @@ export function useChat() {
     // Guard: ignore empty questions entirely.
     if (!question || inFlight.current) return;
 
-    // No history is sent: the AI keeps the conversation itself, per session id.
-    // A Retry of a failed question reuses the question already on screen instead of adding it twice.
+    // No history is sent: the AI keeps the conversation itself, per session id (a stopped question is
+    // never added to it). A Retry of a failed question reuses the question already on screen instead of
+    // adding it twice; asking a stopped question again adds it as a new question.
     const last = messagesRef.current.at(-1);
-    const isRetry = last?.role === "user" && last.content === question;
+    const isRetry = last?.role === "user" && last.content === question && !last.stopped;
     inFlight.current = true;
     setError(null);
-    if (!isRetry)
+    const questionId = isRetry && last ? last.id : createId();
+    const clientRequestId = createId();
+    if (isRetry)
+      setMessages((prev) =>
+        prev.map((m) => (m.id === questionId ? { ...m, client_request_id: clientRequestId } : m)),
+      );
+    else
       setMessages((prev) => [
         ...prev,
         {
-          id: createId(),
+          id: questionId,
           role: "user",
           createdAt: Date.now(),
           content: question,
+          client_request_id: clientRequestId,
           ...(display && display !== question ? { display } : {}),
         },
       ]);
     setStatus("thinking");
+    const controller = new AbortController();
+    current.current = { controller, clientRequestId, questionId };
 
     try {
       const {
@@ -180,11 +207,16 @@ export function useChat() {
         choices,
         tables,
         request_id,
+        error_ref,
         elapsed_ms,
         people,
         people_more,
         choice_prompt,
-      } = await askQuestion(question, sessionIdRef.current);
+      } = await askQuestion(question, sessionIdRef.current, {
+        signal: controller.signal,
+        clientRequestId,
+      });
+      if (controller.signal.aborted) return; // Stop was pressed just as the answer arrived
       setMessages((prev) => [
         ...prev,
         {
@@ -200,6 +232,7 @@ export function useChat() {
           ...(choices ? { choices } : {}),
           ...(tables ? { tables } : {}),
           ...(request_id ? { request_id } : {}),
+          ...(error_ref ? { error_ref } : {}),
           ...(people ? { people } : {}),
           ...(people_more ? { people_more } : {}),
           ...(choice_prompt ? { choice_prompt } : {}),
@@ -207,15 +240,53 @@ export function useChat() {
         },
       ]);
     } catch (caught) {
+      if (caught instanceof QuestionStoppedError || controller.signal.aborted) return;
       const message =
         caught instanceof ApiError
           ? caught.message
           : "Something went wrong while getting the answer. Please try again.";
-      setError({ question, message });
+      const ref = caught instanceof ApiError ? caught.ref : undefined;
+      setError({ question, message, ...(ref ? { ref } : {}) });
     } finally {
-      setStatus("idle");
-      inFlight.current = false;
+      // After a Stop, `stop` has already made the chat ready again (and a new question may be on its way).
+      if (current.current?.controller === controller) {
+        current.current = null;
+        setStatus("idle");
+        inFlight.current = false;
+      }
     }
+  }, []);
+
+  /**
+   * Stop button: stops waiting for the current answer at once and tells the backend to stop too.
+   * No reply is added; the question is marked as stopped (it can then be deleted). `quiet` (Clear) marks nothing.
+   */
+  const stop = useCallback((quiet = false) => {
+    const running = current.current;
+    if (!running) return;
+    current.current = null;
+    running.controller.abort();
+    void stopQuestion(running.clientRequestId);
+    inFlight.current = false;
+    setStatus("idle");
+    if (!quiet) {
+      setMessages((prev) =>
+        prev.map((m) => (m.id === running.questionId ? { ...m, stopped: true } : m)),
+      );
+    }
+  }, []);
+
+  /** Removes a stopped question from the chat (the 🗑 next to it). Other messages cannot be deleted. */
+  const deleteStopped = useCallback((messageId: string) => {
+    const target = messagesRef.current.find((m) => m.id === messageId && m.stopped);
+    if (!target) return;
+    // Logged on the server as a normal record of this chat session (best effort, never blocks the UI).
+    void logDeletedQuestion({
+      clientRequestId: target.client_request_id ?? "",
+      question: target.content,
+      sessionId: sessionIdRef.current,
+    });
+    setMessages((prev) => prev.filter((m) => !(m.id === messageId && m.stopped)));
   }, []);
 
   /** Retries the question that produced the last error. */
@@ -263,12 +334,15 @@ export function useChat() {
 
   /** Clears the whole conversation. */
   const clear = useCallback(() => {
+    stop(true); // an answer still on its way must not appear in the new, empty chat
     sessionIdRef.current = createId();
     saveChat(storageKey, { sessionId: sessionIdRef.current, messages: [] });
     setMessages([]);
     setError(null);
     setStatus("idle");
-  }, [storageKey]);
+  }, [storageKey, stop]);
 
-  return { messages, status, error, send, retry, clear, rate };
+  const stopAnswer = useCallback(() => stop(), [stop]);
+
+  return { messages, status, error, send, retry, clear, rate, stop: stopAnswer, deleteStopped };
 }

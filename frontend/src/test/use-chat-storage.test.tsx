@@ -41,7 +41,12 @@ describe("useChat: choices", () => {
       display: "1. Sales rep · Indore",
     });
     // Only the question and the session id are sent; the choices are never sent back.
-    expect(mocked.mock.calls[1]?.length).toBe(2);
+    // Question, session id, and only the Stop options (no history, no choices).
+    expect(mocked.mock.calls[1]?.length).toBe(3);
+    expect(Object.keys(mocked.mock.calls[1]?.[2] ?? {}).sort()).toEqual([
+      "clientRequestId",
+      "signal",
+    ]);
   });
 });
 
@@ -114,7 +119,12 @@ describe("useChat: feedback and message details", () => {
     await act(async () => {
       await result.current.send("two");
     });
-    expect(mocked.mock.calls[1]?.length).toBe(2);
+    // Question, session id, and only the Stop options (no history, no choices).
+    expect(mocked.mock.calls[1]?.length).toBe(3);
+    expect(Object.keys(mocked.mock.calls[1]?.[2] ?? {}).sort()).toEqual([
+      "clientRequestId",
+      "signal",
+    ]);
   });
 
   it("rate: updates at once, sends the session id, removes on 'none', reverts on failure, and survives a reload", async () => {

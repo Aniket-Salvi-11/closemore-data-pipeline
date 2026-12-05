@@ -28,7 +28,12 @@ describe("useChat: what is sent", () => {
     await act(async () => {
       await result.current.send("yes");
     });
-    expect(mocked.mock.calls[0]?.length).toBe(2);
+    // Question, session id, and only the Stop options (no history, no choices).
+    expect(mocked.mock.calls[0]?.length).toBe(3);
+    expect(Object.keys(mocked.mock.calls[0]?.[2] ?? {}).sort()).toEqual([
+      "clientRequestId",
+      "signal",
+    ]);
     expect(mocked.mock.calls[1]?.[0]).toBe("yes");
     expect(mocked.mock.calls[1]?.[1]).toBe(mocked.mock.calls[0]?.[1]);
     // The answer text is kept exactly as received.

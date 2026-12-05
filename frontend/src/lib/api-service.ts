@@ -121,6 +121,8 @@ export interface AskResponse {
   people_more?: PersonRef[];
   /** Optional: id of this answer, used to send 👍/👎 feedback. */
   request_id?: string;
+  /** Optional: set when the question failed. The "Ref" the user can report (same as request_id). */
+  error_ref?: string;
   /** Optional: how long the backend took, in milliseconds. */
   elapsed_ms?: number;
 }
@@ -128,11 +130,14 @@ export interface AskResponse {
 /** Typed error so the UI can show a clear, friendly message. */
 export class ApiError extends Error {
   status: number | undefined;
+  /** The backend's reference for this failure, when it sent one ("ref"). */
+  ref: string | undefined;
 
-  constructor(message: string, status?: number | undefined) {
+  constructor(message: string, status?: number | undefined, ref?: string | undefined) {
     super(message);
     this.name = "ApiError";
     this.status = status;
+    this.ref = ref;
   }
 }
 
@@ -224,11 +229,20 @@ function parseScope(raw: unknown): AnswerScope | null {
  * Sends a question to the backend and returns the answer.
  * Throws `ApiError` with a human-readable message on any failure.
  * On HTTP 401 the active user is cleared (the start screen shows again); nothing is added to the chat.
+ * `options.signal` lets the Stop button cancel it (then `QuestionStoppedError` is thrown);
+ * `options.clientRequestId` is sent along so POST {apiBase}/stop can stop it on the server too.
  */
-export async function askQuestion(question: string, sessionId?: string): Promise<AskResponse> {
+export async function askQuestion(
+  question: string,
+  sessionId?: string,
+  options: { signal?: AbortSignal; clientRequestId?: string } = {},
+): Promise<AskResponse> {
+  const { signal, clientRequestId } = options;
+  if (signal?.aborted) throw new QuestionStoppedError();
   if (USE_MOCK) {
     const started = Date.now();
     const answer = await mockAsk(question);
+    if (signal?.aborted) throw new QuestionStoppedError();
     return {
       ...answer,
       request_id: Math.random().toString(16).slice(2, 10).padEnd(8, "0"),
@@ -238,6 +252,8 @@ export async function askQuestion(question: string, sessionId?: string): Promise
 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), API_CONFIG.timeoutMs);
+  const onStop = () => controller.abort();
+  signal?.addEventListener("abort", onStop);
 
   try {
     const response = await fetch(`${getConfig().apiBase}/ask`, {
@@ -245,7 +261,11 @@ export async function askQuestion(question: string, sessionId?: string): Promise
       // The website's login cookie goes along; nothing else identifies the user.
       credentials: "include",
       headers: { "Content-Type": "application/json", Accept: "application/json" },
-      body: JSON.stringify({ question, ...(sessionId ? { session_id: sessionId } : {}) }),
+      body: JSON.stringify({
+        question,
+        ...(sessionId ? { session_id: sessionId } : {}),
+        ...(clientRequestId ? { client_request_id: clientRequestId } : {}),
+      }),
       signal: controller.signal,
     });
 
@@ -278,6 +298,8 @@ export async function askQuestion(question: string, sessionId?: string): Promise
       typeof data?.request_id === "string" && data.request_id.trim()
         ? data.request_id.trim()
         : null;
+    const errorRef =
+      typeof data?.error_ref === "string" && data.error_ref.trim() ? data.error_ref.trim() : null;
     const elapsed =
       typeof data?.elapsed_ms === "number" &&
       Number.isFinite(data.elapsed_ms) &&
@@ -299,15 +321,70 @@ export async function askQuestion(question: string, sessionId?: string): Promise
       ...(peopleMore.length > 0 ? { people_more: peopleMore } : {}),
       ...(choicePrompt && choices.length > 0 ? { choice_prompt: choicePrompt } : {}),
       ...(requestId ? { request_id: requestId } : {}),
+      ...(errorRef ? { error_ref: errorRef } : {}),
       ...(elapsed !== null ? { elapsed_ms: elapsed } : {}),
     };
   } catch (error) {
     if (error instanceof ApiError) throw error;
+    if (signal?.aborted) throw new QuestionStoppedError();
 
     // Timeout or network failure.
     throw new ApiError(UNAVAILABLE_MESSAGE);
   } finally {
     clearTimeout(timer);
+    signal?.removeEventListener("abort", onStop);
+  }
+}
+
+/** Thrown by `askQuestion` when the user pressed Stop. Not an error to show. */
+export class QuestionStoppedError extends Error {
+  constructor() {
+    super("Stopped");
+    this.name = "QuestionStoppedError";
+  }
+}
+
+/**
+ * Tells the AI to stop a question that is still being answered (POST {apiBase}/stop). The website
+ * backend forwards it like /ask. Best effort: the chat has already stopped waiting, so a failure is ignored.
+ */
+export async function stopQuestion(clientRequestId: string): Promise<void> {
+  if (USE_MOCK || !clientRequestId) return;
+  try {
+    await fetch(`${getConfig().apiBase}/stop`, {
+      method: "POST",
+      credentials: "include",
+      headers: { "Content-Type": "application/json", Accept: "application/json" },
+      body: JSON.stringify({ client_request_id: clientRequestId }),
+    });
+  } catch {
+    // The AI finishes the question on its own; nothing is shown for it.
+  }
+}
+
+/**
+ * Tells the AI that the user deleted a stopped question from the chat (POST {apiBase}/question-deleted),
+ * so the session log shows it. Best effort: a failure is ignored.
+ */
+export async function logDeletedQuestion(input: {
+  clientRequestId: string;
+  question: string;
+  sessionId?: string;
+}): Promise<void> {
+  if (USE_MOCK) return;
+  try {
+    await fetch(`${getConfig().apiBase}/question-deleted`, {
+      method: "POST",
+      credentials: "include",
+      headers: { "Content-Type": "application/json", Accept: "application/json" },
+      body: JSON.stringify({
+        client_request_id: input.clientRequestId,
+        question: input.question.slice(0, 2000),
+        ...(input.sessionId ? { session_id: input.sessionId } : {}),
+      }),
+    });
+  } catch {
+    // Only a log line is lost; the question is already gone from the chat.
   }
 }
 

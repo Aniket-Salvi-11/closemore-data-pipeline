@@ -106,3 +106,23 @@ describe("question bubble", () => {
     expect(writeText).toHaveBeenCalledWith("deals by owner");
   });
 });
+
+describe("AnswerActions: Ref code", () => {
+  it("a failed answer shows its Ref with a copy button", () => {
+    render(
+      <AnswerActions message={msg({ error_ref: "abcd1234" })} scopeText="" onRate={vi.fn()} />,
+    );
+    expect(screen.getByText("abcd1234")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Copy reference" })).toBeInTheDocument();
+  });
+
+  it("a good answer shows no Ref until it gets 👎", () => {
+    const { rerender } = render(<AnswerActions message={msg()} scopeText="" onRate={vi.fn()} />);
+    expect(screen.queryByText(/Ref:/)).not.toBeInTheDocument();
+    rerender(<AnswerActions message={msg({ rating: "down" })} scopeText="" onRate={vi.fn()} />);
+    expect(screen.getByText(/Thanks for the feedback/)).toBeInTheDocument();
+    expect(screen.getByText("abcd1234")).toBeInTheDocument();
+    rerender(<AnswerActions message={msg({ rating: "up" })} scopeText="" onRate={vi.fn()} />);
+    expect(screen.queryByText(/Ref:/)).not.toBeInTheDocument();
+  });
+});

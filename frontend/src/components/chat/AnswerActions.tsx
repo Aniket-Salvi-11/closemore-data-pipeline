@@ -1,6 +1,7 @@
 import { Check, Copy, ThumbsDown, ThumbsUp } from "lucide-react";
 import { useEffect, useState } from "react";
 import { IconAction } from "@/components/chat/IconAction";
+import { RefCode } from "@/components/chat/RefCode";
 import { Button } from "@/components/ui/button";
 import type { ChatMessage } from "@/hooks/use-chat";
 import { useCopied } from "@/hooks/use-copied";
@@ -110,6 +111,12 @@ export function AnswerActions({ message, scopeText, onRate }: AnswerActionsProps
           </span>
         ) : null}
       </div>
+      {/* The Ref the user can report: under a failed answer, and after 👎. */}
+      {message.error_ref ? (
+        <RefCode code={message.error_ref} className="mt-1" />
+      ) : message.rating === "down" && message.request_id ? (
+        <RefCode code={message.request_id} lead="Thanks for the feedback" className="mt-1" />
+      ) : null}
       {asking ? (
         <div className="mt-2 flex max-w-[68ch] flex-col gap-2 sm:flex-row sm:items-center">
           <input

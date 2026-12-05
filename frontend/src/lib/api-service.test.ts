@@ -2,6 +2,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   askQuestion,
   ApiError,
+  logDeletedQuestion,
+  QuestionStoppedError,
+  stopQuestion,
   LOGIN_AGAIN_MESSAGE,
   parseChoices,
   parseSources,
@@ -246,5 +249,57 @@ describe("request_id, elapsed_ms and feedback", () => {
     await expect(sendFeedback({ requestId: "r1", rating: "up" })).rejects.toBeInstanceOf(ApiError);
     fetchMock.mockRejectedValueOnce(new TypeError("offline"));
     await expect(sendFeedback({ requestId: "r1", rating: "up" })).rejects.toBeInstanceOf(ApiError);
+  });
+});
+
+describe("Ref code, Stop and deleted questions", () => {
+  it("reads error_ref of a failed answer", async () => {
+    fetchMock.mockResolvedValueOnce(
+      json({ answer: "Sorry", route: "ERROR", error_ref: "313a1f59" }),
+    );
+    expect((await askQuestion("q", "s1")).error_ref).toBe("313a1f59");
+    fetchMock.mockResolvedValueOnce(json({ answer: "ok" }));
+    expect((await askQuestion("q", "s1")).error_ref).toBeUndefined();
+  });
+
+  it("sends client_request_id with the question, and Stop throws QuestionStoppedError", async () => {
+    fetchMock.mockResolvedValueOnce(json({ answer: "ok" }));
+    await askQuestion("q", "s1", { clientRequestId: "abcd1234" });
+    const init = fetchMock.mock.calls[0]?.[1] as RequestInit;
+    expect(JSON.parse(init.body as string)).toEqual({
+      question: "q",
+      session_id: "s1",
+      client_request_id: "abcd1234",
+    });
+
+    const stop = new AbortController();
+    fetchMock.mockImplementationOnce(
+      (_url: string, req: RequestInit) =>
+        new Promise((_resolve, reject) => {
+          req.signal?.addEventListener("abort", () =>
+            reject(new DOMException("aborted", "AbortError")),
+          );
+        }),
+    );
+    const pending = askQuestion("q", "s1", { signal: stop.signal });
+    stop.abort();
+    await expect(pending).rejects.toBeInstanceOf(QuestionStoppedError);
+  });
+
+  it("posts /stop and /question-deleted to the website backend with the login cookie", async () => {
+    fetchMock.mockResolvedValue(json({ ok: true }));
+    await stopQuestion("abcd1234");
+    await logDeletedQuestion({ clientRequestId: "abcd1234", question: "q", sessionId: "s1" });
+    const [stopUrl, stopInit] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(stopUrl).toBe("/api/copilot/stop");
+    expect(stopInit.credentials).toBe("include");
+    expect(JSON.parse(stopInit.body as string)).toEqual({ client_request_id: "abcd1234" });
+    const [delUrl, delInit] = fetchMock.mock.calls[1] as [string, RequestInit];
+    expect(delUrl).toBe("/api/copilot/question-deleted");
+    expect(JSON.parse(delInit.body as string)).toEqual({
+      client_request_id: "abcd1234",
+      question: "q",
+      session_id: "s1",
+    });
   });
 });
