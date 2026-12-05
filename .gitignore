@@ -37,3 +37,4 @@ uploads/
 # Build output and caches
 dist*/
 .pytest_cache/
+selftest_report.txt
