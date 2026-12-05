@@ -3051,7 +3051,20 @@ def _unregister_stop(cid):
     _turn_stop.set(None)
 
 
+def _named_deal_ids(question):
+    """Deals the question is about (named in it, or found for it this turn), so their documents are searched first.
+    Only deals this user may see: the lookup runs on the user's own connection (RBAC)."""
+    ids = [e.id for e in (_turn_entities.get() or []) if e.kind == "deal"]
+    try:
+        known, _ambiguous = entity_lookup.scan_question_ex(question, get_lookup_connection, schema_dict, max_entities=5)
+        ids += [e.id for e in known if e.kind == "deal"]
+    except Exception:  # noqa: BLE001
+        log.debug("deal lookup for document search failed", exc_info=True)
+    return list(dict.fromkeys(ids))
+
+
 def _handle_answer(req, question):
+    docs.set_focus(lambda: _named_deal_ids(question))     # DEAL DOCS: searched first when the question names a deal
     try:
         return _handle_question(req, question)
     except HTTPException:

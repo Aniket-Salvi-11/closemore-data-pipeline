@@ -1,7 +1,7 @@
 """
 Phase 3 runner (documents) for the PRIVATE demo copy. Needs NO language model.
 
-  1. applies 05_documents.sql (copilot_documents table + its rules)
+  1. applies 05_documents.sql and 06_deal_documents.sql (copilot_documents table + its rules)
   2. creates the vector index closemore-docs-demo if it does not exist (384 dims, cosine)
   3. live test with real S3, real S3 Vectors and the real embedding model:
        Priya uploads an Indore PDF, Kenji uploads a Japan PDF, then every persona's
@@ -96,9 +96,10 @@ def setup(admin, create_index=True):
     secret_tbl, app_role = cur.fetchone()
     if secret_tbl is None or app_role is None:
         sys.exit("Run phase1/run_phase1.py and phase2/run_phase2.py first.")
-    with open(os.path.join(HERE, "05_documents.sql"), encoding="utf-8") as f:
-        cur.execute(f.read())
-    print("  applied 05_documents.sql")
+    for name in ("05_documents.sql", "06_deal_documents.sql"):   # 06 must follow 05 (it replaces 05's policy)
+        with open(os.path.join(HERE, name), encoding="utf-8") as f:
+            cur.execute(f.read())
+        print(f"  applied {name}")
     cur.execute("select secret from rbac.app_secret limit 1")
     secret = cur.fetchone()[0]
     if os.getenv("COPILOT_RBAC_SECRET") != secret:

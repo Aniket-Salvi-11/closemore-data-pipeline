@@ -19,6 +19,19 @@ export interface DocumentItem {
   status_detail: string | null;
   /** True for the uploader and for a system admin. */
   can_delete: boolean;
+  /** Deal documents only, and only when this user can see the deal; otherwise null. */
+  deal_id: string | null;
+  deal_name: string | null;
+  /** The padlock of a deal document: true = only people who can see the deal; null = no padlock. */
+  locked: boolean | null;
+  /** True for the uploader, the deal owner, a region admin or an admin. */
+  can_lock: boolean;
+}
+
+/** GET /deals/by-name: the one deal with that name this user can see. */
+export interface DealRef {
+  deal_id: string;
+  deal_name: string;
 }
 
 /** GET /me returns the same object as one GET /demo/users item. */

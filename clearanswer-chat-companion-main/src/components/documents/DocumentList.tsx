@@ -1,4 +1,4 @@
-import { FileText, Trash2 } from "lucide-react";
+import { FileText, Lock, LockOpen, Trash2 } from "lucide-react";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -52,6 +52,27 @@ export function DocumentList({ docs, loading, onDelete }: DocumentListProps) {
             <div className="min-w-0 flex-1">
               <p className="truncate text-sm font-medium">{doc.filename}</p>
               <p className="truncate text-xs text-muted-foreground">{meta}</p>
+              {/* A deal's file: which deal, and who sees it. Only when this user can see the deal
+                  (otherwise deal_name is empty and the file looks like any other document). */}
+              {doc.deal_name ? (
+                <p className="mt-1 flex min-w-0 items-center gap-1.5 text-xs">
+                  <span
+                    className="inline-flex min-w-0 items-center gap-1 rounded-full bg-brand-orange/10 px-2 py-0.5 font-medium text-[#9a4a12]"
+                    title={
+                      doc.locked
+                        ? `${doc.deal_name}: locked, only people who can see this deal`
+                        : `${doc.deal_name}: shared with everyone in ${doc.region}`
+                    }
+                  >
+                    {doc.locked ? (
+                      <Lock className="size-3 shrink-0" aria-label="Locked" />
+                    ) : (
+                      <LockOpen className="size-3 shrink-0" aria-label="Shared with the region" />
+                    )}
+                    <span className="truncate">{doc.deal_name}</span>
+                  </span>
+                </p>
+              ) : null}
               {doc.status === "failed" && doc.status_detail ? (
                 <p className="break-words text-xs text-destructive">{doc.status_detail}</p>
               ) : null}

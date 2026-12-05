@@ -24,6 +24,10 @@ const base = {
   owner_name: "Priya Nair",
   uploaded_at: "2026-11-05T10:00:00Z",
   can_delete: true,
+  deal_id: null,
+  deal_name: null,
+  locked: null,
+  can_lock: false,
 };
 const me = findMockUser("seed-u-5") as DemoUser;
 

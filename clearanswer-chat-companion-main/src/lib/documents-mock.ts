@@ -98,6 +98,10 @@ function toItem(user: DemoUser, rec: MockRecord): DocumentItem {
     status,
     status_detail: status === "failed" ? FAILED_DETAIL : null,
     can_delete: canDelete(user, rec),
+    deal_id: null,
+    deal_name: null,
+    locked: null,
+    can_lock: false,
   };
 }
 

@@ -8,6 +8,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
+import { DealDocuments } from "@/components/chat/DealDocuments";
 import { useCopied } from "@/hooks/use-copied";
 import { rowCardText } from "@/lib/row-card";
 import { cn } from "@/lib/utils";
@@ -187,6 +188,7 @@ export function RowCardView({
     "hover:border-brand-orange hover:bg-background hover:text-brand-orange disabled:hover:border-border disabled:hover:text-foreground",
   );
   const from = [source?.question?.trim(), source?.time].filter(Boolean).join(" · ");
+  const dealName = dealNameOf(fields);
   return (
     <>
       {mode === "sheet" ? (
@@ -271,24 +273,32 @@ export function RowCardView({
             <X className="size-4" aria-hidden="true" />
           </button>
         </div>
-        <dl className="min-h-0 flex-1 overflow-y-auto px-4 py-1">
-          {fields.map((field, i) => (
-            <div
-              key={`${field.label}-${i}`}
-              className="grid grid-cols-[minmax(0,8.5rem)_minmax(0,1fr)] gap-3 border-b border-border py-2 text-sm last:border-b-0"
-            >
-              <dt className="text-muted-foreground wrap-anywhere">{field.label}</dt>
-              <dd
-                className={cn(
-                  "font-medium wrap-anywhere",
-                  field.empty && "font-normal text-muted-foreground",
-                )}
+        <div className="min-h-0 flex-1 overflow-y-auto px-4 py-1">
+          <dl>
+            {fields.map((field, i) => (
+              <div
+                key={`${field.label}-${i}`}
+                className="grid grid-cols-[minmax(0,8.5rem)_minmax(0,1fr)] gap-3 border-b border-border py-2 text-sm last:border-b-0"
               >
-                {field.value}
-              </dd>
+                <dt className="text-muted-foreground wrap-anywhere">{field.label}</dt>
+                <dd
+                  className={cn(
+                    "font-medium wrap-anywhere",
+                    field.empty && "font-normal text-muted-foreground",
+                  )}
+                >
+                  {field.value}
+                </dd>
+              </div>
+            ))}
+          </dl>
+          {/* A deal's row: its documents (upload, open, padlock, delete). Nothing for other rows. */}
+          {dealName ? (
+            <div className="border-t border-border">
+              <DealDocuments key={dealName} dealName={dealName} />
             </div>
-          ))}
-        </dl>
+          ) : null}
+        </div>
         <div className="shrink-0 border-t border-border px-4 py-3">
           <button
             type="button"
@@ -306,4 +316,19 @@ export function RowCardView({
       </div>
     </>
   );
+}
+
+/** The deal this row is about: the value of its "Deal name" (or "Deal") column, if it is a real name. */
+export function dealNameOf(fields: RowCardField[]): string | null {
+  for (const field of fields) {
+    const label = field.label
+      .trim()
+      .toLowerCase()
+      .replace(/[_\s]+/g, " ");
+    if (label !== "deal name" && label !== "deal") continue;
+    const value = field.empty ? "" : field.text.trim();
+    // "Deal" can also be the letter column of a "which one?" list (A, B ...): not a name.
+    if (value.length > 1) return value;
+  }
+  return null;
 }

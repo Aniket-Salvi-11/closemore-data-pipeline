@@ -11,6 +11,7 @@ import { mockDelete, mockGet, mockList, mockMe, mockUpload } from "@/lib/documen
 import {
   DocumentsApiError,
   kindFromStatus,
+  type DealRef,
   type DocumentItem,
   type DocumentStatus,
   type MeResponse,
@@ -42,6 +43,10 @@ export function parseDocument(raw: unknown): DocumentItem | null {
     status,
     status_detail,
     can_delete,
+    deal_id,
+    deal_name,
+    locked,
+    can_lock,
   } = raw;
   if (typeof doc_id !== "string" || !doc_id) return null;
   if (typeof filename !== "string" || typeof region !== "string") return null;
@@ -62,15 +67,28 @@ export function parseDocument(raw: unknown): DocumentItem | null {
         ? status_detail.trim()
         : null,
     can_delete: can_delete === true,
+    deal_id: typeof deal_id === "string" && deal_id ? deal_id : null,
+    deal_name: typeof deal_name === "string" && deal_name ? deal_name : null,
+    locked: typeof locked === "boolean" ? locked : null,
+    can_lock: can_lock === true,
   };
 }
 
-async function request(path: string, method: "GET" | "DELETE" = "GET"): Promise<Response> {
+async function request(
+  path: string,
+  method: "GET" | "DELETE" | "PATCH" = "GET",
+  body?: unknown,
+): Promise<Response> {
   let response: Response;
   try {
     response = await fetch(`${API_CONFIG.baseUrl}${path}`, {
       method,
-      headers: { Accept: "application/json", ...authHeaders() },
+      headers: {
+        Accept: "application/json",
+        ...(body === undefined ? {} : { "Content-Type": "application/json" }),
+        ...authHeaders(),
+      },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     });
   } catch {
     throw new DocumentsApiError("network");
@@ -133,10 +151,18 @@ export function uploadDocument(
   onProgress: (percent: number) => void,
 ): Promise<UploadResult> {
   if (USE_MOCK) return mockUpload(file, region, onProgress);
+  return postFile("/documents", file, { region }, onProgress);
+}
 
+function postFile(
+  path: string,
+  file: File,
+  fields: Record<string, string>,
+  onProgress: (percent: number) => void,
+): Promise<UploadResult> {
   return new Promise<UploadResult>((resolve, reject) => {
     const xhr = new XMLHttpRequest();
-    xhr.open("POST", `${API_CONFIG.baseUrl}/documents`);
+    xhr.open("POST", `${API_CONFIG.baseUrl}${path}`);
     xhr.timeout = UPLOAD_TIMEOUT_MS;
     xhr.setRequestHeader("Accept", "application/json");
     for (const [name, value] of Object.entries(authHeaders())) xhr.setRequestHeader(name, value);
@@ -168,7 +194,70 @@ export function uploadDocument(
 
     const form = new FormData();
     form.append("file", file);
-    form.append("region", region);
+    for (const [name, value] of Object.entries(fields)) form.append(name, value);
     xhr.send(form);
   });
+}
+
+// ---------------------------------------------------------------- deal documents (row card)
+
+/** GET /deals/by-name: null when no single visible deal has that name (or in mock mode). */
+export async function findDeal(name: string): Promise<DealRef | null> {
+  if (USE_MOCK || !name.trim()) return null;
+  let response: Response;
+  try {
+    response = await request(`/deals/by-name?name=${encodeURIComponent(name.trim())}`);
+  } catch (error) {
+    if (error instanceof DocumentsApiError && (error.status === 404 || error.status === 409))
+      return null;
+    throw error;
+  }
+  const data = await readJson(response);
+  if (!isRecord(data) || typeof data["deal_id"] !== "string" || !data["deal_id"]) return null;
+  return {
+    deal_id: data["deal_id"],
+    deal_name: typeof data["deal_name"] === "string" ? data["deal_name"] : name,
+  };
+}
+
+/** GET /deals/{deal_id}/documents */
+export async function listDealDocuments(dealId: string): Promise<DocumentItem[]> {
+  const data = await readJson(await request(`/deals/${encodeURIComponent(dealId)}/documents`));
+  if (!Array.isArray(data)) throw new DocumentsApiError("server");
+  return data.map(parseDocument).filter((d): d is DocumentItem => d !== null);
+}
+
+/** POST /deals/{deal_id}/documents (multipart: file, locked). New deal documents are locked. */
+export function uploadDealDocument(
+  dealId: string,
+  file: File,
+  onProgress: (percent: number) => void,
+  locked = true,
+): Promise<UploadResult> {
+  return postFile(
+    `/deals/${encodeURIComponent(dealId)}/documents`,
+    file,
+    { locked: locked ? "true" : "false" },
+    onProgress,
+  );
+}
+
+/** PATCH /documents/{doc_id}/lock -> the updated document. */
+export async function setDocumentLock(docId: string, locked: boolean): Promise<DocumentItem> {
+  const doc = parseDocument(
+    await readJson(
+      await request(`/documents/${encodeURIComponent(docId)}/lock`, "PATCH", { locked }),
+    ),
+  );
+  if (!doc) throw new DocumentsApiError("server");
+  return doc;
+}
+
+/** GET /documents/{doc_id}/view: a link to the PDF that works for a few minutes. */
+export async function documentViewUrl(docId: string): Promise<string> {
+  const data = await readJson(await request(`/documents/${encodeURIComponent(docId)}/view`));
+  if (!isRecord(data) || typeof data["url"] !== "string" || !/^https:\/\//.test(data["url"])) {
+    throw new DocumentsApiError("server");
+  }
+  return data["url"];
 }

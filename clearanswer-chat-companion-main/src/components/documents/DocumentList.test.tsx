@@ -14,6 +14,10 @@ const doc = (over: Partial<DocumentItem>): DocumentItem => ({
   uploaded_at: "2026-11-05T10:00:00Z",
   status: "ready",
   can_delete: false,
+  deal_id: null,
+  deal_name: null,
+  locked: null,
+  can_lock: false,
   ...over,
 });
 
@@ -64,5 +68,43 @@ describe("DocumentList", () => {
       />,
     );
     expect(screen.getAllByText("Couldn't read any text from this PDF.")).toHaveLength(1);
+  });
+
+  it("tags a deal's file with the deal name and padlock, only when the deal is visible", () => {
+    render(
+      <DocumentList
+        docs={[
+          doc({
+            doc_id: "a",
+            filename: "Proposal.pdf",
+            deal_id: "x",
+            deal_name: "ZARA - Deal",
+            locked: true,
+          }),
+          doc({
+            doc_id: "b",
+            filename: "Price.pdf",
+            deal_id: "x",
+            deal_name: "ZARA - Deal",
+            locked: false,
+          }),
+          doc({ doc_id: "c", filename: "Policy.pdf" }),
+        ]}
+        loading={false}
+        onDelete={vi.fn()}
+      />,
+    );
+    expect(screen.getAllByText("ZARA - Deal")).toHaveLength(2);
+    expect(screen.getByLabelText("Locked")).toBeInTheDocument();
+    expect(screen.getByLabelText("Shared with the region")).toBeInTheDocument();
+    expect(screen.getByTitle("ZARA - Deal: shared with everyone in Indore")).toBeInTheDocument();
+  });
+
+  it("a deal file whose deal is hidden looks like any other document", () => {
+    render(
+      <DocumentList docs={[doc({ filename: "Price.pdf" })]} loading={false} onDelete={vi.fn()} />,
+    );
+    expect(screen.queryByLabelText("Locked")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Shared with the region")).not.toBeInTheDocument();
   });
 });
