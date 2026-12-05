@@ -82,11 +82,11 @@ def run(question, a):
         return None
     server.rbac.set_request_user(user)
     if a.mode:
-        server.RAG_MODE = a.mode
+        server.config.override("RAG_MODE", a.mode)
     if a.max_distance is not None:
-        server.RAG_MAX_DISTANCE = a.max_distance
+        server.config.override("RAG_MAX_DISTANCE", a.max_distance)
     if a.topk:
-        server.TOP_K = a.topk
+        server.config.override("TOP_K", a.topk)
 
     head(f"QUESTION: {question}")
     print(f"user          : {user.user_id}  {user.name}  ({user.role_label}, full view={user.is_full_view}, regions={user.regions or '-'})")
@@ -157,14 +157,14 @@ def run(question, a):
     def spy(url, prompt, max_new_tokens=0, purpose=""):
         captured.setdefault(purpose, prompt)
         return real(url, prompt, max_new_tokens=max_new_tokens, purpose=purpose)
-    server.generate_ex = spy
+    server.config.override("generate_ex", spy)
     try:
         answer = server.run_rag_answer(used, chunks)
     except server.LLMError as e:
         answer = ""
         print(f"MODEL ERROR: {e.kind}: {e}")
     finally:
-        server.generate_ex = real
+        server.config.override("generate_ex", real)
     t_base = round(time.time() - t0, 2)
     if a.show_prompt and "rag_answer" in captured:
         print(f"{LINE}\nPROMPT:\n{captured['rag_answer']}\n{LINE}")

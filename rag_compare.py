@@ -82,7 +82,8 @@ def contains_all(answer, terms):
 
 
 def one_run(q, ap, a):
-    server.RAG_MODE, server.TOP_K, server.RAG_MAX_DISTANCE = ap["mode"], ap["topk"], ap["dist"]
+    for k, v in (("RAG_MODE", ap["mode"]), ("TOP_K", ap["topk"]), ("RAG_MAX_DISTANCE", ap["dist"])):
+        server.config.override(k, v)
     r = {"id": q["id"], "category": q.get("category", ""), "approach": ap["name"], "question": q["question"], "answerable": q["answerable"]}
     t0 = time.time()
     chunks, used = server._retrieve(q["question"])
@@ -220,7 +221,8 @@ def main():
                     print(f"[{r['id']}] {r['decision']:<12} verdict={r['verdict'] or '-':<7} hit_rank={r['hit_rank']} "
                           f"cites={r['cited']} {r['seconds']}s | top3: {top}" + (f" | ERROR {r['error']}" if r["error"] else ""))
     finally:
-        server.RAG_MODE, server.TOP_K, server.RAG_MAX_DISTANCE = defaults
+        for k, v in zip(("RAG_MODE", "TOP_K", "RAG_MAX_DISTANCE"), defaults):
+            server.config.override(k, v)
 
     cols, rows = summarize(results, approaches)
     with open(os.path.join(a.outdir, "summary.csv"), "w", newline="", encoding="utf-8") as f:

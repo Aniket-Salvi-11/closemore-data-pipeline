@@ -28,6 +28,10 @@ _saved = {}
 
 
 def patch(obj, name, value):
+    if obj is server:          # server.py is split into several files: set the name in every file that has it
+        for mod, old in server.config.override(name, value):
+            _saved.setdefault((mod, name), old)
+        return
     _saved.setdefault((obj, name), getattr(obj, name))
     setattr(obj, name, value)
 
